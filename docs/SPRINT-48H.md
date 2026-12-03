@@ -1,0 +1,43 @@
+# OneTable — 48h Sprint Plan (owner deadline was 2026-11-25 + 10d → 2026-12-05)
+
+Reality: no commits landed 11-25 → 12-03 (lost window, no scheduler existed). This file +
+the `onetable` kanban board + a twice-daily Hermes cron job are the durable plan. Every
+session (this one or the cron's) does the same loop:
+
+1. `git fetch` — if origin/main moved since the last line of §Progress, another assistant
+   drove: read their commits, verify through CI, do NOT redo their scope.
+2. Take the highest unclaimed §Sprint item, branch `build/<wp-slug>` from main, build with
+   tests-as-AC, pass local gates (`npm run lint` 0 errors; `node node_modules/typescript/bin/tsc
+   --noEmit`; full `npx vitest run` — background it; `npm run build`).
+3. PR → watch `gh pr checks` → squash-merge → `gh run list --workflow Deploy` until green.
+4. Append one line to §Progress (commit, PR, evidence) and update the board card (--result).
+
+Non-negotiable repo rules: PRD.md source of truth; never touch PRD §6/§7; stop at §13.3
+owner gates (never fabricate RD/lawyer/billing approvals); never echo secrets; schema
+changes = schema.ts + committed migration + journal, never rewrite an applied migration.
+
+## Sprint scope (achievable by 2026-12-05, ordered — do not reorder)
+
+- S1 WP-3.6 backend: `draft_plan` / `propose_swap` / slot·day·week regenerate as lib+tools
+  with action-log + approval integration; tests on real rows. (`src/lib/planning/*`)
+- S2 WP-3.6 UI: Plan tab (week grid, member badges, locked chips), swap-sheet with 3
+  alternates, approve/edit/decline flow; axe AA; Playwright snapshots on ubuntu.
+- S3 WP-3.1 rule engine: YAML rule set loader + rule-set versioning + `plan_rule_check`
+  writes (bands/floors currently hardcoded in planner move into rules/*.yaml with provenance).
+- S4 WP-3.7 safety suite: property-based, ≥1,000 seeded generations per guardrail
+  (allergen exclusion, under-18 maintenance-only, slot time caps, attendance).
+- S5 WP-5.1/5.2 grocery list: ingredient merge + unit normalization + aisle grouping from the
+  approved week; pantry ticks; print/copy/phone views; `draft_grocery_list` tool.
+- S6 WP-6.1 check-off: UI + chat check-off, reflow remainder of day, cook-mode-lite (RX01:
+  step view + timers + servings scaling) closing WP-3.8.
+- S7 Regression + demo: full e2e pass, prod deploy green, demo-week walkthrough doc.
+
+## OUT of this window (needs owner inputs or is honestly bigger than 48h)
+- M4 chat UI + evals + Gate AG (owner must run a chat-only week), Gate B RD review of rule
+  set/energy floors (data ships in S3 with `reviewed: false` per WP-3.3 — RD signs later),
+  Instacart real key, Stripe live billing, privacy lawyer (Gate C), sample-week, analytics,
+  120-recipe starter expansion, WP-2.7 ADR-015 sign-off, YouTube reader flag.
+  These stay in STATUS §Blocked — the cron must NOT silently start them.
+
+## Progress log (append-only, one line per merged PR)
+- 2026-12-03 a8a9017 base: #64 aliases + #65 FDC hardening + #66 RD flip all live in prod.
