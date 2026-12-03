@@ -66,8 +66,9 @@ test("empty rules dir passes by default; --fail-if-empty fails it", () => {
   }
 });
 
-test("repo smoke: the M0 rules/ dir (README only) passes", () => {
+test("repo smoke: the shipped M3 rule set passes the source check", () => {
   const r = checkRules(path.join(REPO_ROOT, "rules"));
-  assert.equal(r.fileCount, 0, "rules/ holds only README.md at M0");
+  assert.ok(r.fileCount >= 1, "rules/ holds real rule files from WP-3.1 onward");
+  assert.ok(r.ruleCount >= 8, "the planner rule set (bands, repeats, allergens, SG02) is cited");
   assert.deepEqual(r.errors, []);
 });

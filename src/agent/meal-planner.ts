@@ -42,6 +42,10 @@ export interface PlanRequest {
   startDate: string; // YYYY-MM-DD
   planDays: number;
   seed: number; // For deterministic reproducibility
+  /** WP-3.1: YAML-driven band limits + rule-set version (server path always
+   *  supplies these; absent = planner's pinned ADR-124 defaults). */
+  bands?: PlanOptions["bands"];
+  ruleSetVersion?: string;
 }
 
 export interface PlanResponse {
@@ -110,6 +114,8 @@ export class MealPlannerAgent {
         requireOwnSourceDinners: this.shouldRequireOwnSourceDinners(
           request.memberProfiles,
         ),
+        ...(request.bands ? { bands: request.bands } : {}),
+        ...(request.ruleSetVersion ? { ruleSetVersion: request.ruleSetVersion } : {}),
       };
 
       // Generate plan using M3 planner

@@ -19,7 +19,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { member, plan, planSlot, slotMember } from "../../../db/schema";
+import { member, plan as planTable, planRuleCheck, planSlot, slotMember } from "../../../db/schema";
 
 type MemberRow = typeof member.$inferSelect;
 import { readHealth } from "../health/service";
@@ -27,6 +27,7 @@ import { toAllergens } from "../health/allergen-vocabulary";
 import { MealPlannerAgent, type MemberProfile } from "../../agent/meal-planner";
 import type { Db } from "../db";
 import { loadRecipePool, type ExcludeReason } from "./pool";
+import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -173,8 +174,8 @@ export async function generateWeekPlan(
 
   const existing = await db
     .select()
-    .from(plan)
-    .where(and(eq(plan.householdId, householdId), eq(plan.weekStart, weekStart)));
+    .from(planTable)
+    .where(and(eq(planTable.householdId, householdId), eq(planTable.weekStart, weekStart)));
   if (existing.length) {
     const p = existing[0]!;
     const slots = await db.select().from(planSlot).where(eq(planSlot.planId, p.id));
@@ -197,6 +198,9 @@ export async function generateWeekPlan(
   const { members, profiles, pool } = await loadPlanningContext(db, householdId, now);
 
   const agent = new MealPlannerAgent();
+  // WP-3.1: bands come from the YAML rule set (fail-closed: a malformed or
+  // band-less rules/ directory refuses the draft, it never falls back).
+  const ruleSet = loadRuleSet();
   const drafted = await agent.draftPlan({
     requestType: "plan",
     pool: pool.recipes,
@@ -205,6 +209,8 @@ export async function generateWeekPlan(
     startDate: weekStart,
     planDays: 7,
     seed,
+    bands: bandsFromSet(ruleSet),
+    ruleSetVersion: ruleSet.version,
   });
 
   // Captured into a local because PlanResponse is not a discriminated union:
@@ -230,7 +236,7 @@ export async function generateWeekPlan(
 
   return db.transaction(async (tx) => {
     const [row] = await tx
-      .insert(plan)
+      .insert(planTable)
       .values({
         householdId,
         weekStart,
@@ -244,7 +250,7 @@ export async function generateWeekPlan(
           poolSize: pool.recipes.length,
         },
       })
-      .returning({ id: plan.id });
+      .returning({ id: planTable.id });
 
     const planId = row!.id;
 
@@ -265,6 +271,13 @@ export async function generateWeekPlan(
         members.map((m) => ({ slotId: slot!.id, memberId: m.id })),
       );
     }
+
+    // PRD 6.2: every plan write carries a rule-engine pass record.
+    await tx.insert(planRuleCheck).values({
+      planId,
+      ruleSetVersion: ruleSet.version,
+      detailsJson: { ...ruleSetSummary(ruleSet), trigger: "first_plan", seed },
+    });
 
     return {
       created: true,

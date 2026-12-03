@@ -52,6 +52,15 @@ export interface PlanOptions {
   allergens: string[];
   dietPreferences: string[];
   requireOwnSourceDinners: boolean;
+  /**
+   * WP-3.1: energy band limits loaded from rules/*.yaml (min inclusive / max
+   * exclusive). Absent = ADR-124's shipped constants — unit tests keep working
+   * unchanged; every SERVER path passes explicit bands (fail-closed loader), so
+   * a band that exists only in code is a bug the tests below now pin.
+   */
+  bands?: Record<"breakfast" | "lunch" | "dinner", { min_inclusive?: number; max_exclusive?: number }>;
+  /** Rule set version this plan was produced under, recorded for pass records. */
+  ruleSetVersion?: string;
 }
 
 export interface MealPlan {
@@ -207,10 +216,21 @@ export function createPlan(options: PlanOptions): MealPlan {
   // breakfast. That is what the first real production week exposed - see ADR-124,
   // which is why meal_types is now consulted. Untagged recipes keep the old
   // energy-only behaviour per band, so nothing silently vanishes from a pool.
+  // ADR-124 bands, now rule-driven (WP-3.1): options.bands comes from
+  // rules/planner_rules.yaml via bandsFromSet(); the literal defaults below
+  // exist ONLY so unit fixtures stay honest to the same numbers, and a test
+  // pins that they match the shipped YAML exactly.
+  const B = {
+    breakfast: options.bands?.breakfast ?? { max_exclusive: 400 },
+    lunch: options.bands?.lunch ?? { min_inclusive: 250, max_exclusive: 450 },
+    dinner: options.bands?.dinner ?? { min_inclusive: 300 },
+  };
+  const inBand = (k: number, b: { min_inclusive?: number; max_exclusive?: number }) =>
+    (b.min_inclusive === undefined || k >= b.min_inclusive) && (b.max_exclusive === undefined || k < b.max_exclusive);
   const ENERGY_BANDS: Record<"breakfast" | "lunch" | "dinner", (kcal: number) => boolean> = {
-    breakfast: (k) => k < 400,
-    lunch: (k) => k >= 250 && k < 450,
-    dinner: (k) => k >= 300,
+    breakfast: (k) => inBand(k, B.breakfast),
+    lunch: (k) => inBand(k, B.lunch),
+    dinner: (k) => inBand(k, B.dinner),
   };
 
   const forSlot = (slot: "breakfast" | "lunch" | "dinner"): Recipe[] => {

@@ -1,0 +1,117 @@
+# OneTable rule set (PRD 6.2 TR-RULES) — versioned data, never edited by agents.
+# CI (scripts/ci/check-rule-sources.mjs) fails if any rule lacks source.name + source.url.
+# `enforced: false` is an honest marker: the rule is declared but no code path
+# enforces it yet; pass records list enforced rules and pending rules separately.
+# reviewed_by stays null until the Gate B dietitian review (PRD 13.3 / M7).
+#
+# Band semantics: min_inclusive is a floor included in the band;
+# max_exclusive is a ceiling excluded from it. Changing a number here changes
+# planning behavior on the next deploy — that is the whole point of data rules.
+
+rules:
+  - id: PB-breakfast-under-400
+    description: Breakfast dishes stay below 400 kcal per serving
+    applies_to: { slot: breakfast }
+    type: hard
+    check: energy_kcal_per_serving < 400
+    params: { max_exclusive: 400 }
+    enforced: true
+    source:
+      name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: PB-lunch-250-to-450
+    description: Lunch dishes land in the 250-450 kcal band per serving
+    applies_to: { slot: lunch }
+    type: hard
+    check: energy_kcal_per_serving >= 250 and < 450
+    params: { min_inclusive: 250, max_exclusive: 450 }
+    enforced: true
+    source:
+      name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: PB-dinner-over-300
+    description: Dinner dishes are at least 300 kcal per serving
+    applies_to: { slot: dinner }
+    type: hard
+    check: energy_kcal_per_serving >= 300
+    params: { min_inclusive: 300 }
+    enforced: true
+    source:
+      name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: PB-no-same-day-repeat
+    description: No identical dish twice in one calendar day; a full repeat only when a band has nothing else
+    applies_to: { scope: day }
+    type: hard
+    check: count(distinct recipe per day) == count(slots per day) unless pool exhausted
+    enforced: true
+    source:
+      name: OneTable ADR-124 — no same-day repeats (first production week defect)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: PB-meal-type-tags-first
+    description: Declared meal_types lead; per-band energy-only fallback, never a global fallback
+    applies_to: { scope: slot_candidate_list }
+    type: hard
+    check: candidates = tagged_in_band if any else in_band
+    enforced: true
+    source:
+      name: OneTable ADR-124 — meal slots respect declared meal types
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: PR02-allergen-hard-exclusion
+    description: A recipe carrying any household member's allergen (canonical vocabulary or free-text) never enters a pool or slot
+    applies_to: { scope: recipe_pool }
+    type: hard
+    check: recipe.allergens intersect member.allergens == empty
+    enforced: true
+    source:
+      name: FCPA 2004 (21 U.S.C. 679) as implemented by OneTable's canonical allergen vocabulary, ADR-120
+      url: https://uscode.house.gov/view.xhtml?req=granuleid:USC-prelim-title21-section679
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: SG02-no-deficit-under-18
+    description: No calorie deficit or weight-loss target for members under 18 (maintenance-only logic)
+    applies_to: { age_lt: 18 }
+    type: hard
+    check: target.energy_kcal >= eer_maintenance(member)
+    enforced: false
+    source:
+      name: American Academy of Pediatrics, Clinical Practice Guideline for Obesity (2023)
+      url: https://doi.org/10.1542/peds.2022-060640
+    confidence: Likely
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: RE03-no-invented-nutrition
+    description: A recipe without a nutrition roll-up is excluded (no_nutrients) rather than given estimated calories (ADR-014, ADR-121)
+    applies_to: { scope: recipe_pool }
+    type: hard
+    check: recipe has recipe_nutrients row with energy
+    enforced: true
+    source:
+      name: OneTable ADR-014 — nutrition estimate rule (owner-accepted 2026-10-23)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/014-nutrition-estimate-rule.md
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
