@@ -155,7 +155,9 @@ export const RECIPE_LIBRARY: Record<string, Recipe> = {
 };
 
 // Simple seeded random number generator for reproducibility
-class SeededRandom {
+/** Exported for WP-3.6 slot actions: swaps and regenerations must draw with the
+ * same generator the week drafter uses, so determinism holds across the feature. */
+export class SeededRandom {
   private seed: number;
 
   constructor(seed: number) {
