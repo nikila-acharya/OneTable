@@ -18,9 +18,10 @@
  */
 import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
-import { agentAction, agentRun, plan as planTable, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
+import { agentAction, agentRun, plan as planTable, planRuleCheck, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
 import type { Db } from "../db";
 import { SeededRandom, type Recipe, type SlotKind } from "../planner";
+import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
 import { loadPlanningContext, type PlanningContext } from "./firstPlan";
 
 export type PlanActionErrorCode =
@@ -41,15 +42,14 @@ export class PlanActionError extends Error {
   }
 }
 
-/** Mirrors createPlan's bands exactly (ADR-124); snack stays unbanded. */
-const BANDS: Record<Exclude<SlotKind, "snack">, (kcal: number) => boolean> = {
-  breakfast: (k) => k < 400,
-  lunch: (k) => k >= 250 && k < 450,
-  dinner: (k) => k >= 300,
-};
-function forSlot(pool: Recipe[], mealType: SlotKind): Recipe[] {
+/** Mirrors createPlan's bands, sourced from rules/*.yaml (WP-3.1); snack stays unbanded. */
+type BandWire = { min_inclusive?: number; max_exclusive?: number };
+function inBand(kcal: number, b: BandWire): boolean {
+  return (b.min_inclusive === undefined || kcal >= b.min_inclusive) && (b.max_exclusive === undefined || kcal < b.max_exclusive);
+}
+function forSlot(pool: Recipe[], mealType: SlotKind, bands: ReturnType<typeof bandsFromSet>): Recipe[] {
   if (mealType === "snack") return pool;
-  const byEnergy = pool.filter((r) => BANDS[mealType](r.caloriesPerServing));
+  const byEnergy = pool.filter((r) => inBand(r.caloriesPerServing, bands[mealType]));
   const tagged = byEnergy.filter((r) => (r.mealTypes ?? []).includes(mealType));
   return tagged.length > 0 ? tagged : byEnergy;
 }
@@ -111,10 +111,11 @@ export async function proposeAlternates(
 ): Promise<SlotAlternateView[]> {
   const { slot, weekPlan, siblings } = await requireSlot(db, householdId, slotId);
   const ctx = opts.ctx ?? (await loadPlanningContext(db, householdId, new Date(weekPlan.weekStart)));
+  const bands = bandsFromSet(loadRuleSet());
   const usedThatDay = new Set(
     siblings.filter((s) => s.date === slot.date && s.id !== slot.id && s.sharedRecipeId).map((s) => s.sharedRecipeId as string),
   );
-  const candidates = forSlot(ctx.pool.recipes, slot.mealType as SlotKind).filter(
+  const candidates = forSlot(ctx.pool.recipes, slot.mealType as SlotKind, bands).filter(
     (r) => r.id !== slot.sharedRecipeId && !usedThatDay.has(r.id),
   );
   if (!candidates.length) throw new PlanActionError("no_alternates", "no safe alternate left for this slot");
@@ -175,6 +176,8 @@ export async function applySwap(db: Db, householdId: string, slotId: string, rec
       result: { summary: `Swapped ${slot.mealType} on ${slot.date}`, title: chosen.name },
       undo: { kind: "slot_recipe", slotId, previousRecipeId: slot.sharedRecipeId },
     });
+    const ruleSet = loadRuleSet();
+    await tx.insert(planRuleCheck).values({ planId: slot.planId, ruleSetVersion: ruleSet.version, detailsJson: { ...ruleSetSummary(ruleSet), trigger: "swap", slotId } });
     return { actionId, previousRecipeId: slot.sharedRecipeId };
   });
 }
@@ -229,6 +232,8 @@ export async function regenerate(
   if (!targets.length) return { actionId: "", changed: 0 };
 
   const ctx = await loadPlanningContext(db, householdId, new Date(weekPlan.weekStart));
+  const ruleSet = loadRuleSet();
+  const bands = bandsFromSet(ruleSet);
   const rng = new SeededRandom(drawSeed(weekPlan.seed, "regen", opts.nonce ?? 1));
   const previous: Array<{ slotId: string; recipeId: string | null }> = [];
   const updates: Array<{ slotId: string; recipeId: string }> = [];
@@ -248,8 +253,8 @@ export async function regenerate(
   }
   for (const s of ordered) {
     const usedToday = assignedByDay.get(s.date) ?? new Set<string>();
-    const candidates = forSlot(ctx.pool.recipes, s.mealType as SlotKind).filter((r) => r.id !== s.sharedRecipeId && !usedToday.has(r.id));
-    const pool = candidates.length ? candidates : forSlot(ctx.pool.recipes, s.mealType as SlotKind); // repeat beats a hole (ADR-124 fallback)
+    const candidates = forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands).filter((r) => r.id !== s.sharedRecipeId && !usedToday.has(r.id));
+    const pool = candidates.length ? candidates : forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands); // repeat beats a hole (ADR-124 fallback)
     const pick = new SeededRandom(drawSeed(rng.next() * 2147483647, s.id)).choice(pool);
     previous.push({ slotId: s.id, recipeId: s.sharedRecipeId });
     updates.push({ slotId: s.id, recipeId: pick.id });
@@ -266,6 +271,7 @@ export async function regenerate(
       result: { summary: `Regenerated ${updates.length} meal slot(s) (${scope.kind}${scope.date ? ` on ${scope.date}` : ""}${scope.mealType ? ` ${scope.mealType}` : ""})` },
       undo: { kind: "slot_recipes", previous },
     });
+    await tx.insert(planRuleCheck).values({ planId, ruleSetVersion: ruleSet.version, detailsJson: { ...ruleSetSummary(ruleSet), trigger: `regenerate_${scope.kind}`, changed: updates.length } });
     return { actionId, changed: updates.length };
   });
 }
@@ -287,6 +293,8 @@ export async function approvePlan(db: Db, householdId: string, planId: string): 
       result: { summary: "Week approved" },
       undo: { kind: "plan_status", planId, previousStatus: p.status as "draft" | "accepted" },
     });
+    const ruleSet = loadRuleSet();
+    await tx.insert(planRuleCheck).values({ planId, ruleSetVersion: ruleSet.version, detailsJson: { ...ruleSetSummary(ruleSet), trigger: "approve" } });
     return { actionId, status: "accepted" };
   });
 }

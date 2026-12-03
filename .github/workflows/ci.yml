@@ -48,7 +48,7 @@ jobs:
       - name: CI tool self-tests
         run: npm test --prefix scripts/ci
       - name: Rule-source check (PRD 6.2 — every rule cites source.name + source.url)
-        run: node scripts/ci/check-rule-sources.mjs
+        run: node scripts/ci/check-rule-sources.mjs --fail-if-empty
       - name: Banned-copy check (PRD 6.4 — FDA general-wellness line)
         run: node scripts/ci/check-banned-copy.mjs
 

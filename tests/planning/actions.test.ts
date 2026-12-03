@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { agentAction, agentRun, household, planSlot } from "../../db/schema";
+import { agentAction, agentRun, household, planRuleCheck, planSlot } from "../../db/schema";
 import { openDb, type Db } from "../../db/index";
 import { eraseHousehold } from "../../src/lib/consent/erase";
 import { generateWeekPlan, PlanError } from "../../src/lib/planning/firstPlan";
@@ -146,6 +146,15 @@ describe.skipIf(!hasDb)("plan slot actions (live DB)", () => {
     await expect(proposeAlternates(db, other!.id, s[0]!.id)).rejects.toMatchObject({ code: "not_found" });
     await expect(applySwap(db, other!.id, s[0]!.id, s[1]!.sharedRecipeId!)).rejects.toMatchObject({ code: "not_found" });
     await expect(revertSlotAction(db, other!.id, "00000000-0000-4000-8000-000000000000")).resolves.toBe("not_found");
+  });
+
+  it("PRD 6.2: every plan write left a rule-engine pass record", async () => {
+    const rows = await db.select().from(planRuleCheck).where(eq(planRuleCheck.planId, planId));
+    const triggers = rows.map((r) => (r.detailsJson as { trigger?: string }).trigger);
+    expect(triggers).toContain("first_plan");
+    expect(triggers).toContain("swap");
+    expect(triggers.some((t) => String(t).startsWith("regenerate"))).toBe(true);
+    expect(rows.every((r) => /^[0-9a-f]{16}$/.test(r.ruleSetVersion))).toBe(true);
   });
 
   it("an out-of-pool recipe is refused as a manual swap target", async () => {
