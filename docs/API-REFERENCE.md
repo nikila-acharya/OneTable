@@ -65,6 +65,12 @@ routes whose contract is defined by their handler and tests.
 | `/api/onboarding/complete` | POST | no |
 | `/api/onboarding/summary` | GET | no |
 | `/api/plans/first` | POST | yes |
+| `/api/plans/current` | GET | yes |
+| `/api/plans/slots/[slotId]/alternates` | POST | yes |
+| `/api/plans/slots/[slotId]/swap` | POST | yes |
+| `/api/plans/slots/[slotId]/lock` | POST | yes |
+| `/api/plans/[planId]/regenerate` | POST | yes |
+| `/api/plans/actions/[actionId]/undo` | POST | yes |
 | `/api/recipes/[id]` | GET | no |
 | `/api/recipes/[id]/review` | GET, POST | no |
 | `/api/recipes/box` | GET | no |
@@ -153,6 +159,53 @@ week; `plan_slot.shared_recipe_id` always references a real `recipe` row owned b
 the household or from the shared starter library.
 
 ---
+
+## WP-3.6 plan editing — shared rules (MP02, AG05)
+
+All routes below derive the household from the session; slot/plan/action ids
+belonging to another household answer 404, never someone else's week.
+Alternates, swaps and regenerations draw only from the household's planable
+pool (`loadPlanningContext`): allergen-safe, diet-proven, banded for the slot
+(ADR-120/124), so a manual choice cannot cross a safety line (422
+`recipe_not_pool_safe`). Locked slots are honoured by every write and survive
+regenerate. Swap/lock/regenerate are A-level writes: one transaction mutates
+and records the agent_run/agent_action pair with a real undo payload.
+
+## GET /api/plans/current
+
+The household's week as the Plan tab renders it: `{plan: null | {planId,
+weekStart, seed, status, slots[]}}` with per-slot recipe title, kcal and
+attending member ids.
+
+## POST /api/plans/slots/[slotId]/alternates
+
+Read-only: up to 3 safe swaps (not current, not same-day ADR-124, in-band,
+from the pool), deterministic per (plan seed, slot). 409 `no_alternates` when
+the pool cannot offer a different dish.
+
+## POST /api/plans/slots/[slotId]/swap
+
+Body `{recipeId}`. 409 `slot_locked` / `already_current`, 422
+`recipe_not_pool_safe`, 404 unknown-or-foreign slot. On success:
+`{actionId, previousRecipeId}` and an undoable A-level action row.
+
+## POST /api/plans/slots/[slotId]/lock
+
+Body `{locked: boolean}`. Idempotent (no action logged when unchanged), so a
+double press from a laggy UI is safe.
+
+## POST /api/plans/[planId]/regenerate
+
+Body `{scope: {kind: "week"|"day"|"meal_type", date?, mealType?}, nonce?}`.
+Re-draws unlocked in-scope slots with pool rules and a seed derived from
+(plan seed, nonce); returns `{actionId, changed}`; a single undo restores the
+whole prior week mapping.
+
+## POST /api/plans/actions/[actionId]/undo
+
+Restores the state recorded in the action's undo payload within 7 days
+(AG05). Answers `reverted`, 404 `not_found`, 409 `not_reversible` /
+`window_closed`.
 
 ## GET /api/health
 

@@ -89,37 +89,20 @@ function deriveSeed(householdId: string, weekStart: string): number {
   return digest.readUInt32BE(0) % 2147483647;
 }
 
-export async function generateWeekPlan(
-  db: Db,
-  householdId: string,
-  now: Date = new Date(),
-): Promise<FirstPlanResult> {
-  const weekStart = weekStartFor(now);
-  const seed = deriveSeed(householdId, weekStart);
+/**
+ * Members, decrypted health flags and the planable recipe pool for a household —
+ * the exact pipeline `generateWeekPlan` runs before drafting. Exported so slot
+ * actions (swap/regenerate, WP-3.6) reuse the SAME pool rules: an alternate that
+ * passes here is by construction allergen-safe, diet-proven and nutrition-banded.
+ */
+export interface PlanningContext {
+  members: MemberRow[];
+  profiles: MemberProfile[];
+  poolMembers: { id: string; allergens: string[]; otherAllergens: string[]; conditions: string[]; diet: string }[];
+  pool: Awaited<ReturnType<typeof loadRecipePool>>;
+}
 
-  const existing = await db
-    .select()
-    .from(plan)
-    .where(and(eq(plan.householdId, householdId), eq(plan.weekStart, weekStart)));
-  if (existing.length) {
-    const p = existing[0]!;
-    const slots = await db.select().from(planSlot).where(eq(planSlot.planId, p.id));
-    return {
-      created: false,
-      planId: p.id,
-      weekStart,
-      seed: p.seed,
-      slots: slots.length,
-      status: p.status,
-      meals: slots.map((s) => ({
-        date: s.date,
-        mealType: s.mealType,
-        recipeId: s.sharedRecipeId ?? "",
-        recipeName: "",
-      })),
-    };
-  }
-
+export async function loadPlanningContext(db: Db, householdId: string, now: Date): Promise<PlanningContext> {
   const members: MemberRow[] = await db
     .select()
     .from(member)
@@ -129,7 +112,7 @@ export async function generateWeekPlan(
   }
 
   const profiles: MemberProfile[] = [];
-  const poolMembers: { id: string; allergens: string[]; otherAllergens: string[]; conditions: string[]; diet: string }[] = [];
+  const poolMembers: PlanningContext["poolMembers"] = [];
   for (const m of members) {
     const health = await readHealth(db, householdId, m.id);
     // Enum allergies are normalised to the canonical vocabulary; otherAllergens
@@ -177,6 +160,41 @@ export async function generateWeekPlan(
       { reason, excluded: pool.excluded.slice(0, 10) },
     );
   }
+  return { members, profiles, poolMembers, pool };
+}
+
+export async function generateWeekPlan(
+  db: Db,
+  householdId: string,
+  now: Date = new Date(),
+): Promise<FirstPlanResult> {
+  const weekStart = weekStartFor(now);
+  const seed = deriveSeed(householdId, weekStart);
+
+  const existing = await db
+    .select()
+    .from(plan)
+    .where(and(eq(plan.householdId, householdId), eq(plan.weekStart, weekStart)));
+  if (existing.length) {
+    const p = existing[0]!;
+    const slots = await db.select().from(planSlot).where(eq(planSlot.planId, p.id));
+    return {
+      created: false,
+      planId: p.id,
+      weekStart,
+      seed: p.seed,
+      slots: slots.length,
+      status: p.status,
+      meals: slots.map((s) => ({
+        date: s.date,
+        mealType: s.mealType,
+        recipeId: s.sharedRecipeId ?? "",
+        recipeName: "",
+      })),
+    };
+  }
+
+  const { members, profiles, pool } = await loadPlanningContext(db, householdId, now);
 
   const agent = new MealPlannerAgent();
   const drafted = await agent.draftPlan({
