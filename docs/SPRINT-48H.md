@@ -41,3 +41,4 @@ changes = schema.ts + committed migration + journal, never rewrite an applied mi
 
 ## Progress log (append-only, one line per merged PR)
 - 2026-12-03 a8a9017 base: #64 aliases + #65 FDC hardening + #66 RD flip all live in prod.
+- 2026-12-03 8041be7 S1 DONE (PR #68, CI 5/5): slot-actions backend — alternates/swap/lock/regenerate/undo + /api/plans/current; 6 live-DB AC. Board t_8d16ed72 complete. Next: S2 (Plan tab UI, t_68afdbdb — now the only ready card).
