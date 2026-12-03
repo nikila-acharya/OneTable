@@ -70,6 +70,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/plans/slots/[slotId]/swap` | POST | yes |
 | `/api/plans/slots/[slotId]/lock` | POST | yes |
 | `/api/plans/[planId]/regenerate` | POST | yes |
+| `/api/plans/[planId]/approve` | POST | yes |
 | `/api/plans/actions/[actionId]/undo` | POST | yes |
 | `/api/recipes/[id]` | GET | no |
 | `/api/recipes/[id]/review` | GET, POST | no |
@@ -200,6 +201,10 @@ Body `{scope: {kind: "week"|"day"|"meal_type", date?, mealType?}, nonce?}`.
 Re-draws unlocked in-scope slots with pool rules and a seed derived from
 (plan seed, nonce); returns `{actionId, changed}`; a single undo restores the
 whole prior week mapping.
+
+## POST /api/plans/[planId]/approve
+
+Body: none. draft → approved (idempotent, A-level when it changes, undoable).
 
 ## POST /api/plans/actions/[actionId]/undo
 

@@ -1,0 +1,19 @@
+/* Plan tab (MP02). Tokens from styles/tokens.css; base chips/bars from components.css. */
+.ot-plan-page { max-width: 720px; margin: 0 auto; padding: 16px; }
+.ot-plan-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; }
+.ot-plan-head h1 { margin: 0; font-size: 1.35rem; }
+.ot-plan-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ot-plan-msg { min-height: 1.2em; color: var(--ot-muted, #57606a); margin: 8px 0; }
+.ot-plan-day { margin-top: 14px; }
+.ot-plan-day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ot-plan-day-head h2 { font-size: 1.02rem; margin: 0 0 6px; }
+.ot-plan-slots { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ot-plan-slot { display: flex; align-items: center; gap: 10px; background: var(--ot-surface, #fff); border: 1px solid var(--ot-border, #e5e7eb); border-radius: 10px; padding: 10px 12px; }
+.ot-plan-slot-main { flex: 1; display: flex; flex-direction: column; }
+.ot-plan-slot-main .muted { font-size: 0.82rem; }
+.ot-plan-slot-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.ot-plan-sheet-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 40; }
+.ot-plan-sheet { width: min(560px, 100%); background: var(--ot-surface, #fff); border-radius: 14px 14px 0 0; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.ot-plan-sheet ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ot-plan-sheet li { display: flex; align-items: center; gap: 8px; justify-content: space-between; border: 1px solid var(--ot-border, #e5e7eb); border-radius: 10px; padding: 10px; }
+button.ot-linkbtn { background: none; border: none; color: var(--ot-accent, #0366d6); cursor: pointer; padding: 0; font-size: 0.85rem; }
