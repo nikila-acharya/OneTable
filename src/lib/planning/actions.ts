@@ -270,6 +270,27 @@ export async function regenerate(
   });
 }
 
+/** Approve the drafted week (draft -> approved). A-level; undo restores the status. */
+export async function approvePlan(db: Db, householdId: string, planId: string): Promise<{ actionId: string; status: string }> {
+  const [p] = await db
+    .select()
+    .from(planTable)
+    .where(and(eq(planTable.id, planId), eq(planTable.householdId, householdId)));
+  if (!p) throw new PlanActionError("not_found", "no such plan for this household");
+  if (p.status === "accepted") return { actionId: "", status: p.status }; // idempotent press
+  return db.transaction(async (tx) => {
+    await tx.update(planTable).set({ status: "accepted" }).where(eq(planTable.id, planId));
+    const actionId = await logAction(tx, {
+      householdId,
+      tool: "approve_plan",
+      inputs: { planId, from: p.status, to: "approved" },
+      result: { summary: "Week approved" },
+      undo: { kind: "plan_status", planId, previousStatus: p.status as "draft" | "accepted" },
+    });
+    return { actionId, status: "accepted" };
+  });
+}
+
 /** Restore the pre-action state. AG05: reversible A-level writes, 7-day window. */
 export async function revertSlotAction(db: Db, householdId: string, actionId: string): Promise<"reverted" | PlanActionErrorCode> {
   const [found] = await db
@@ -284,13 +305,16 @@ export async function revertSlotAction(db: Db, householdId: string, actionId: st
   const undo = found.a.undoPayload as
     | { kind: "slot_recipe"; slotId: string; previousRecipeId: string | null }
     | { kind: "slot_locked"; slotId: string; previousRecipeId: string | null; previousLocked: boolean }
-    | { kind: "slot_recipes"; previous: Array<{ slotId: string; recipeId: string | null }> };
+    | { kind: "slot_recipes"; previous: Array<{ slotId: string; recipeId: string | null }> }
+    | { kind: "plan_status"; planId: string; previousStatus: "draft" | "accepted" };
 
   return db.transaction(async (tx) => {
     if (undo.kind === "slot_recipe") {
       await tx.update(planSlot).set({ sharedRecipeId: undo.previousRecipeId }).where(eq(planSlot.id, undo.slotId));
     } else if (undo.kind === "slot_locked") {
       await tx.update(planSlot).set({ locked: undo.previousLocked }).where(eq(planSlot.id, undo.slotId));
+    } else if (undo.kind === "plan_status") {
+      await tx.update(planTable).set({ status: undo.previousStatus }).where(eq(planTable.id, undo.planId));
     } else {
       for (const p of undo.previous) await tx.update(planSlot).set({ sharedRecipeId: p.recipeId }).where(eq(planSlot.id, p.slotId));
     }
