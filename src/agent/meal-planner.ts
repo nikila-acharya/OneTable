@@ -436,6 +436,15 @@ export class MealPlannerAgent {
   }
 
   /**
+   * WP-3.7: the exact options the current plan was drafted with (read-only
+   * copy). Safety properties must be able to audit the target and the exclusion
+   * set that produced a week, not only the week itself.
+   */
+  getPlanOptions(): Readonly<PlanOptions> | null {
+    return this.planOptions ? { ...this.planOptions } : null;
+  }
+
+  /**
    * Get plan summary with statistics.
    */
   getPlanSummary(): {
