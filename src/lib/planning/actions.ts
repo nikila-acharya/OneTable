@@ -18,7 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
-import { agentAction, agentRun, plan as planTable, planRuleCheck, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
+import { agentAction, agentRun, groceryItem, groceryList, plan as planTable, planRuleCheck, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
 import type { Db } from "../db";
 import { SeededRandom, type Recipe, type SlotKind } from "../planner";
 import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
@@ -314,7 +314,8 @@ export async function revertSlotAction(db: Db, householdId: string, actionId: st
     | { kind: "slot_recipe"; slotId: string; previousRecipeId: string | null }
     | { kind: "slot_locked"; slotId: string; previousRecipeId: string | null; previousLocked: boolean }
     | { kind: "slot_recipes"; previous: Array<{ slotId: string; recipeId: string | null }> }
-    | { kind: "plan_status"; planId: string; previousStatus: "draft" | "accepted" };
+    | { kind: "plan_status"; planId: string; previousStatus: "draft" | "accepted" }
+    | { kind: "grocery_list"; listId: string };
 
   return db.transaction(async (tx) => {
     if (undo.kind === "slot_recipe") {
@@ -323,6 +324,11 @@ export async function revertSlotAction(db: Db, householdId: string, actionId: st
       await tx.update(planSlot).set({ locked: undo.previousLocked }).where(eq(planSlot.id, undo.slotId));
     } else if (undo.kind === "plan_status") {
       await tx.update(planTable).set({ status: undo.previousStatus }).where(eq(planTable.id, undo.planId));
+    } else if (undo.kind === "grocery_list") {
+      // WP-5.1: undo removes exactly the draft it created (items cascade with
+      // the list); older versions and pantry history stay untouched.
+      await tx.delete(groceryItem).where(eq(groceryItem.listId, undo.listId));
+      await tx.delete(groceryList).where(eq(groceryList.id, undo.listId));
     } else {
       for (const p of undo.previous) await tx.update(planSlot).set({ sharedRecipeId: p.recipeId }).where(eq(planSlot.id, p.slotId));
     }

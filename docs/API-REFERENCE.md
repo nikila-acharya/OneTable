@@ -66,6 +66,9 @@ routes whose contract is defined by their handler and tests.
 | `/api/onboarding/summary` | GET | no |
 | `/api/plans/first` | POST | yes |
 | `/api/plans/current` | GET | yes |
+| `/api/grocery/current` | GET | yes |
+| `/api/grocery/draft` | POST | yes |
+| `/api/grocery/tick` | POST | yes |
 | `/api/plans/slots/[slotId]/alternates` | POST | yes |
 | `/api/plans/slots/[slotId]/swap` | POST | yes |
 | `/api/plans/slots/[slotId]/lock` | POST | yes |
@@ -205,6 +208,29 @@ whole prior week mapping.
 ## POST /api/plans/[planId]/approve
 
 Body: none. draft → approved (idempotent, A-level when it changes, undoable).
+
+## Grocery (WP-5.1/5.2)
+
+## GET /api/grocery/current
+
+`{view: null | {listId, planId, weekStart, status, version, groups[{aisle,
+items[{id, food, qty, unit, display, aisle, pantrySkip, purchasedAt}]}],
+itemCount, shoppingCount}}` — the newest list for the household's most recent
+ACCEPTED week, grouped into the eight PRD aisles.
+
+## POST /api/grocery/draft
+
+Body `{planId?}` (default: newest plan). Merges the accepted week's ingredients
+(unit-normalized where safe, scaled by who eats, deterministic) into a new
+grocery_list version; pantry ticks carry forward. A-level: logs
+draft_grocery_list with a `grocery_list` undo payload. 409
+`plan_not_accepted`, 404 `no_plan`, 409 `empty_list`. On success 201
+`{listId, version, items, actionId}`.
+
+## POST /api/grocery/tick
+
+Body `{itemId, pantrySkip: boolean}`. The user's "already have it" checkbox —
+never ticked by an agent (PRD §7). 404 for foreign/unknown items.
 
 ## POST /api/plans/actions/[actionId]/undo
 

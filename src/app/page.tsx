@@ -11,6 +11,11 @@ export default function Home() {
           </a>
         </p>
         <p>
+          <a className="link" href="/groceries">
+            Grocery list for the week ›
+          </a>
+        </p>
+        <p>
           <a className="link" href="/onboarding">
             Set up your household ›
           </a>
