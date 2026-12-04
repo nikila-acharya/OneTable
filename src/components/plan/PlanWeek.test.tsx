@@ -13,8 +13,8 @@ const PLAN: PlanView = {
   weekStart: "2026-11-30",
   status: "draft",
   slots: [
-    { slotId: "s1", date: "2026-11-30", mealType: "breakfast", locked: false, recipeId: "r1", title: "Masala Oats", kcal: 232, memberIds: ["m1"] },
-    { slotId: "s2", date: "2026-11-30", mealType: "dinner", locked: true, recipeId: "r2", title: "Aloo Gobi with Roti", kcal: 380, memberIds: ["m1", "m2"] },
+    { slotId: "s1", date: "2026-11-30", mealType: "breakfast", locked: false, recipeId: "r1", title: "Masala Oats", kcal: 232, memberIds: ["m1"], outcome: null },
+    { slotId: "s2", date: "2026-11-30", mealType: "dinner", locked: true, recipeId: "r2", title: "Aloo Gobi with Roti", kcal: 380, memberIds: ["m1", "m2"], outcome: null },
   ],
 };
 
@@ -34,6 +34,8 @@ beforeEach(() => {
     if (url.includes("/regenerate")) return jsonResponse({ actionId: "a3", changed: 1 });
     if (url.includes("/approve")) return jsonResponse({ actionId: "a4", status: "approved" });
     if (url.includes("/undo")) return jsonResponse({ reverted: true });
+    if (url.includes("/outcome")) return jsonResponse({ actionId: "a5", outcome: "cooked", reflowApprovalId: null });
+    if (url.includes("/checkoff")) return jsonResponse({ actionId: "a6", changed: 1 });
     return jsonResponse({});
   }));
 });
@@ -83,6 +85,44 @@ describe("PlanWeek", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Undo last" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Undo last" }));
     await waitFor(() => expect(calls.some((c) => c.url.includes("/actions/a2/undo"))).toBe(true));
+  });
+
+  it("WP-6.1 one tap marks a meal: dinner posts cooked and reports neutrally", async () => {
+    render(<PlanWeek plan={PLAN} />);
+    fireEvent.click(screen.getByRole("button", { name: "Mark dinner on 2026-11-30 done" }));
+    await waitFor(() => {
+      const call = calls.find((c) => c.url.includes("/slots/s2/outcome"));
+      expect(call?.init?.body).toContain("cooked");
+    });
+    await waitFor(() => expect(screen.getByText("Marked dinner done.")).toBeTruthy());
+  });
+
+  it("WP-6.1 skipping a meal points at the reflow draft, without lecture copy", async () => {
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return jsonResponse({ actionId: "a7", outcome: "skipped", reflowApprovalId: "ap-1" });
+    }));
+    render(<PlanWeek plan={PLAN} />);
+    fireEvent.click(screen.getByRole("button", { name: "Mark dinner on 2026-11-30 skipped" }));
+    await waitFor(() =>
+      expect(screen.getByText(/rest of that day are waiting in the approval inbox/)).toBeTruthy(),
+    );
+    const msg = screen.getByRole("status").textContent ?? "";
+    expect(msg).not.toMatch(/miss|fail|should|oops|guilt|bad/i);
+  });
+
+  it("WP-6.1 day header bulk-checks breakfast/lunch/snack via the checkoff endpoint", async () => {
+    render(<PlanWeek plan={PLAN} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Check off day" })[0]!);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === "/api/plans/p1/checkoff" && String(c.init?.body).includes("2026-11-30"))).toBe(true),
+    );
+  });
+
+  it("WP-6.1 an already-marked meal shows a neutral chip", () => {
+    const marked: PlanView = { ...PLAN, slots: [{ ...PLAN.slots[0]!, outcome: "eaten_out" }, PLAN.slots[1]!] };
+    render(<PlanWeek plan={marked} />);
+    expect(screen.getByTestId("outcome-s1").textContent).toContain("eaten out");
   });
 
   it("has no serious or critical axe violations (§16.7)", async () => {

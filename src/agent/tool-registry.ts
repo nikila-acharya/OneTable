@@ -294,7 +294,7 @@ export const TOOL_REGISTRY: Record<string, Omit<AgentToolDefinition, "name">> = 
         plan_id: { type: "string" },
         date: { type: "string" },
         meal_type: { enum: ["breakfast", "lunch", "dinner", "snack"] },
-        outcome: { enum: ["cooked", "skipped", "eaten_out", "modified"] },
+        outcome: { enum: ["cooked", "skipped", "moved", "eaten_out"] },
       },
       required: ["plan_id", "date", "meal_type", "outcome"],
     },

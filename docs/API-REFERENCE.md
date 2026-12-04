@@ -74,6 +74,9 @@ routes whose contract is defined by their handler and tests.
 | `/api/plans/slots/[slotId]/lock` | POST | yes |
 | `/api/plans/[planId]/regenerate` | POST | yes |
 | `/api/plans/[planId]/approve` | POST | yes |
+| `/api/plans/[planId]/checkoff` | POST | yes |
+| `/api/plans/slots/[slotId]/outcome` | POST | yes |
+| `/api/approvals/[id]/apply` | POST | yes |
 | `/api/plans/actions/[actionId]/undo` | POST | yes |
 | `/api/recipes/[id]` | GET | no |
 | `/api/recipes/[id]/review` | GET, POST | no |
@@ -236,7 +239,37 @@ never ticked by an agent (PRD §7). 404 for foreign/unknown items.
 
 Restores the state recorded in the action's undo payload within 7 days
 (AG05). Answers `reverted`, 404 `not_found`, 409 `not_reversible` /
-`window_closed`.
+`window_closed`. Since WP-6.1 this also reverts check-off marks
+(`slot_outcome` / `slot_outcomes`) and applied reflows (`slot_recipes`).
+
+## POST /api/plans/slots/[slotId]/outcome
+
+WP-6.1 meal check-off (MP02). Body `{outcome: "cooked" | "skipped" | "moved"
+| "eaten_out"}`. A-level: logs `record_meal_outcome` with a `slot_outcome`
+undo payload; re-pressing the same mark logs nothing and returns an empty
+`actionId`. `"skipped"` additionally DRAFTS a reflow of the rest of that day
+(never touching the week, never proposing over a lock) and returns its
+pending approval id. 200 `{actionId, outcome, reflowApprovalId}`; 422
+`unknown_outcome`; 404 `not_found` (also for another household's slot).
+
+## POST /api/plans/[planId]/checkoff
+
+WP-6.1 bulk day check-off: body `{date: "YYYY-MM-DD"}` marks that day's
+breakfast/lunch/snack slots cooked as ONE undoable action; dinner keeps its
+one-tap endpoint, and already-marked slots are left alone. 200
+`{actionId, changed}` (`changed: 0` when nothing was unchecked); 404
+`not_found`; 422 `date_required`.
+
+## POST /api/approvals/[id]/apply
+
+Executes an ALREADY-APPROVED reflow draft (the agent-side of
+`apply_reflow`). Only proposals with `tool="reflow_week"` and
+`kind="reflow_day"` apply; the week's slots were untouched until this call.
+Re-checks each slot at write time (newly locked/marked slots stay), logs
+`reflow_week_apply` with a `slot_recipes` undo payload, and refuses
+double-apply. 200 `{actionId, changed, keptLocked}`; 404 `not_found`
+(foreign/unknown or non-reflow id); 409 `not_approved` / `already_applied` /
+`empty_day`.
 
 ## GET /api/health
 
@@ -307,7 +340,12 @@ knowable inside one request.
 ## POST /api/agents/chat
 
 One household message to the Coordinator. Persists the run, both messages, and
-any proposal the Coordinator raised.
+any proposal the Coordinator raised. Since WP-6.1, a stated meal happening
+("we got takeout tonight") is intercepted BEFORE the Coordinator by a
+deterministic parser: it records the check-off through the same A-level
+`record_meal_outcome` action as the UI (undoable, and a skip still drafts a
+reflow approval), answers with a neutral confirmation, and never falls back to
+`help`. Messages with no named meal or no happening continue unchanged.
 
 **Request**
 

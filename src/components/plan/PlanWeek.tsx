@@ -18,6 +18,7 @@ export interface PlanSlotView {
   title: string;
   kcal: number | null;
   memberIds: string[];
+  outcome: string | null;
 }
 export interface PlanView {
   planId: string;
@@ -29,6 +30,9 @@ interface Alternate { recipeId: string; title: string; kcal: number; isOwnSource
 
 const MEAL_ORDER: Record<string, number> = { breakfast: 0, lunch: 1, dinner: 2, snack: 3 };
 const DAY_FMT = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+/** Neutral labels (MP02: "No guilt or lecture copy"). */
+const OUTCOME_LABEL: Record<string, string> = { cooked: "done", skipped: "skipped", eaten_out: "eaten out", moved: "moved" };
 
 async function postJson(url: string, body?: unknown): Promise<Record<string, unknown>> {
   const res = await fetch(url, {
@@ -84,6 +88,42 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
     }
   };
 
+  /** WP-6.1 one-tap check-off of a single meal (MP02). */
+  const mark = async (slot: PlanSlotView, outcome: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await postJson(`/api/plans/slots/${slot.slotId}/outcome`, { outcome });
+      if (typeof res.actionId === "string" && res.actionId) setLastActionId(res.actionId);
+      setMessage(
+        typeof res.reflowApprovalId === "string" && res.reflowApprovalId
+          ? `Marked ${slot.mealType} skipped. New meals for the rest of that day are waiting in the approval inbox.`
+          : `Marked ${slot.mealType} ${OUTCOME_LABEL[outcome] ?? outcome}.`,
+      );
+      onChanged?.();
+    } catch (e) {
+      setMessage(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** WP-6.1 bulk day check-off for breakfast/lunch/snack (dinner keeps its tap). */
+  const checkoffDay = async (date: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await postJson(`/api/plans/${plan.planId}/checkoff`, { date });
+      if (typeof res.actionId === "string" && res.actionId) setLastActionId(res.actionId);
+      setMessage(Number(res.changed) > 0 ? "Day checked off." : "Already checked off.");
+      onChanged?.();
+    } catch (e) {
+      setMessage(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!swapFor) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSwapFor(null); };
@@ -123,9 +163,14 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
         <div key={date} className="ot-plan-day">
           <div className="ot-plan-day-head">
             <h2>{DAY_FMT.format(new Date(date))}</h2>
-            <button type="button" className="ot-linkbtn" disabled={busy} onClick={() => void run("Day regenerated.", () => postJson(`/api/plans/${plan.planId}/regenerate`, { scope: { kind: "day", date }, nonce: Date.now() % 1000 }))}>
-              Reroll day
-            </button>
+            <div className="ot-plan-day-btns">
+              <button type="button" className="ot-linkbtn" disabled={busy} onClick={() => void checkoffDay(date)}>
+                Check off day
+              </button>
+              <button type="button" className="ot-linkbtn" disabled={busy} onClick={() => void run("Day regenerated.", () => postJson(`/api/plans/${plan.planId}/regenerate`, { scope: { kind: "day", date }, nonce: Date.now() % 1000 }))}>
+                Reroll day
+              </button>
+            </div>
           </div>
           <ul className="ot-plan-slots">
             {[...slots].sort((a, b) => (MEAL_ORDER[a.mealType] ?? 9) - (MEAL_ORDER[b.mealType] ?? 9)).map((s) => (
@@ -138,6 +183,9 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
                     {typeof s.kcal === "number" && s.kcal > 0 ? ` · ${Math.round(s.kcal)} kcal` : ""}
                     {s.memberIds.length ? ` · for ${s.memberIds.length}` : ""}
                   </span>
+                  {s.outcome && (
+                    <span className="ot-status ot-status--ok" data-testid={`outcome-${s.slotId}`}>✓ {OUTCOME_LABEL[s.outcome] ?? s.outcome}</span>
+                  )}
                 </div>
                 <div className="ot-plan-slot-btns">
                   {s.locked && <span className="ot-status ot-status--neutral">locked</span>}
@@ -146,6 +194,18 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
                     {s.locked ? "Unlock" : "Lock"}
                   </button>
                   <button type="button" disabled={busy} onClick={() => void openSwap(s)}>Swap</button>
+                  <button type="button" className="ot-checkbtn" aria-label={`Mark ${s.mealType} on ${date} done`} disabled={busy}
+                    onClick={() => void mark(s, "cooked")}>
+                    ✓ Done
+                  </button>
+                  <button type="button" className="ot-linkbtn" aria-label={`Mark ${s.mealType} on ${date} skipped`} disabled={busy}
+                    onClick={() => void mark(s, "skipped")}>
+                    Skipped
+                  </button>
+                  <button type="button" className="ot-linkbtn" aria-label={`Mark ${s.mealType} on ${date} eaten out`} disabled={busy}
+                    onClick={() => void mark(s, "eaten_out")}>
+                    Ate out
+                  </button>
                 </div>
               </li>
             ))}

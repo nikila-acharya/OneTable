@@ -122,3 +122,14 @@
   cursor: pointer;
 }
 .ot-tabbar__tab--on { color: var(--primary-strong); font-weight: 500; box-shadow: inset 0 3px 0 var(--primary); }
+
+/* WP-3.8 close-out (RX01 cook-mode-lite + servings scaling) */
+.ot-servings { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.ot-servings button { border: 1px solid var(--ot-border, #e5e7eb); border-radius: 8px; background: var(--ot-surface, #fff); min-width: 30px; min-height: 30px; cursor: pointer; font-size: 1rem; }
+.ot-servings button:disabled { opacity: 0.5; cursor: default; }
+.ot-cook { border: 1px solid var(--ot-border, #e5e7eb); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: var(--ot-surface, #fff); }
+.ot-cook-pos { margin: 0; font-size: 0.85rem; }
+.ot-cook-text { margin: 0; font-size: 1.05rem; line-height: 1.5; }
+.ot-cook-timer { display: flex; align-items: center; gap: 10px; }
+.ot-cook-timer [role="timer"] { font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 600; color: var(--primary-strong, #14532d); }
+.ot-cook-nav { display: flex; justify-content: space-between; gap: 8px; }
