@@ -20,6 +20,13 @@ import {
   saveApproval,
   startRun,
 } from "@/lib/agents/persistence";
+import {
+  findSlotForOutcome,
+  householdToday,
+  outcomeReply,
+  parseMealOutcomeStatement,
+  setSlotOutcome,
+} from "@/lib/tracking/outcome";
 import { serverError } from "../../../../lib/api/errors";
 
 export async function POST(req: Request) {
@@ -51,6 +58,38 @@ export async function POST(req: Request) {
     const context = runtime.createContext(runId, "conversational", "user_message", userId);
     const guardian = new SafetyGuardian(context);
     const coordinator = new Coordinator(context, runtime, guardian);
+
+    // WP-6.1 chat check-off (PRD 5.6 "The User can also just tell the agent").
+    // A statement of what happened to a planned meal is executed here,
+    // deterministically — no LLM in the write path, no silent help fallback,
+    // and the Coordinator's mock delegation never sees it. Everything else
+    // continues below unchanged.
+    const today = await householdToday(db, householdId);
+    const statement = parseMealOutcomeStatement(message, today);
+    if (statement) {
+      const slot = await findSlotForOutcome(db, householdId, statement.date, statement.mealType);
+      let reply: string;
+      let reflowApprovalId: string | null = null;
+      if (!slot) {
+        reply = `I could not find a ${statement.mealType} planned on ${statement.date}, so nothing changed.`;
+      } else {
+        const res = await setSlotOutcome(db, householdId, slot.id, statement.outcome);
+        reflowApprovalId = res.reflowApprovalId;
+        reply = outcomeReply(statement.mealType, statement.date, res.outcome, reflowApprovalId !== null);
+      }
+      const outputCheck = await guardian.checkOutputMessage(`msg-${Date.now()}`, reply, []);
+      if (outputCheck.decision === "replace") reply = `[Message safety check] ${outputCheck.reason}`;
+      await recordMessage(db, { conversationId, householdId, role: "assistant", content: reply });
+      await finishRun(db, runId, "completed", context.budget.tokensUsed, context.budget.toolCallsUsed);
+      return NextResponse.json({
+        runId,
+        message: reply,
+        cards: [],
+        approvalId: reflowApprovalId,
+        delegationsSummary: null,
+        budgetStatus: runtime.getBudgetStatus(context),
+      });
+    }
 
     const response = await coordinator.handleUserRequest(message);
 

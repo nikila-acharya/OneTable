@@ -19,10 +19,14 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { agentAction, agentRun, groceryItem, groceryList, plan as planTable, planRuleCheck, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
+import type { slotOutcome } from "../../../db/schema";
 import type { Db } from "../db";
 import { SeededRandom, type Recipe, type SlotKind } from "../planner";
 import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
 import { loadPlanningContext, type PlanningContext } from "./firstPlan";
+
+/** The stored check-off vocabulary (MP02): what happened to a planned meal. */
+export type SlotOutcomeValue = (typeof slotOutcome.enumValues)[number];
 
 export type PlanActionErrorCode =
   | "not_found"
@@ -31,7 +35,13 @@ export type PlanActionErrorCode =
   | "already_current"
   | "no_alternates"
   | "not_reversible"
-  | "window_closed";
+  | "window_closed"
+  // WP-6.1 check-off/reflow codes join this union: one error family flows
+  // through the same thin-route mapping as the planner actions.
+  | "unknown_outcome"
+  | "not_approved"
+  | "already_applied"
+  | "empty_day";
 
 export class PlanActionError extends Error {
   readonly code: PlanActionErrorCode;
@@ -47,14 +57,14 @@ type BandWire = { min_inclusive?: number; max_exclusive?: number };
 function inBand(kcal: number, b: BandWire): boolean {
   return (b.min_inclusive === undefined || kcal >= b.min_inclusive) && (b.max_exclusive === undefined || kcal < b.max_exclusive);
 }
-function forSlot(pool: Recipe[], mealType: SlotKind, bands: ReturnType<typeof bandsFromSet>): Recipe[] {
+export function forSlot(pool: Recipe[], mealType: SlotKind, bands: ReturnType<typeof bandsFromSet>): Recipe[] {
   if (mealType === "snack") return pool;
   const byEnergy = pool.filter((r) => inBand(r.caloriesPerServing, bands[mealType]));
   const tagged = byEnergy.filter((r) => (r.mealTypes ?? []).includes(mealType));
   return tagged.length > 0 ? tagged : byEnergy;
 }
 
-function drawSeed(base: number, ...parts: (string | number)[]): number {
+export function drawSeed(base: number, ...parts: (string | number)[]): number {
   const digest = createHash("sha256").update(`${base}|${parts.join("|")}`).digest();
   return digest.readUInt32BE(0) % 2147483647;
 }
@@ -68,13 +78,13 @@ function shuffle<T>(arr: T[], rng: SeededRandom): T[] {
   return a;
 }
 
-interface SlotContext {
+export interface SlotContext {
   slot: typeof planSlot.$inferSelect;
   weekPlan: typeof planTable.$inferSelect;
   siblings: (typeof planSlot.$inferSelect)[];
 }
 
-async function requireSlot(db: Db, householdId: string, slotId: string): Promise<SlotContext> {
+export async function requireSlot(db: Db, householdId: string, slotId: string): Promise<SlotContext> {
   const [slot] = await db.select().from(planSlot).where(eq(planSlot.id, slotId));
   if (!slot) throw new PlanActionError("not_found", "no such meal slot");
   const [weekPlan] = await db
@@ -126,7 +136,7 @@ export async function proposeAlternates(
 /** Structural slice both Db and a transaction satisfy. */
 type Exec = Pick<Db, "insert" | "update" | "select">;
 
-async function logAction(
+export async function logAction(
   tx: Exec,
   args: { householdId: string; tool: string; inputs: Record<string, unknown>; result: Record<string, unknown>; undo: Record<string, unknown> },
 ): Promise<string> {
@@ -315,7 +325,9 @@ export async function revertSlotAction(db: Db, householdId: string, actionId: st
     | { kind: "slot_locked"; slotId: string; previousRecipeId: string | null; previousLocked: boolean }
     | { kind: "slot_recipes"; previous: Array<{ slotId: string; recipeId: string | null }> }
     | { kind: "plan_status"; planId: string; previousStatus: "draft" | "accepted" }
-    | { kind: "grocery_list"; listId: string };
+    | { kind: "grocery_list"; listId: string }
+    | { kind: "slot_outcome"; slotId: string; previousOutcome: SlotOutcomeValue | null }
+    | { kind: "slot_outcomes"; previous: Array<{ slotId: string; previousOutcome: SlotOutcomeValue | null }> };
 
   return db.transaction(async (tx) => {
     if (undo.kind === "slot_recipe") {
@@ -329,6 +341,12 @@ export async function revertSlotAction(db: Db, householdId: string, actionId: st
       // the list); older versions and pantry history stay untouched.
       await tx.delete(groceryItem).where(eq(groceryItem.listId, undo.listId));
       await tx.delete(groceryList).where(eq(groceryList.id, undo.listId));
+    } else if (undo.kind === "slot_outcome") {
+      // WP-6.1: check-off undo restores exactly the one slot's previous mark.
+      await tx.update(planSlot).set({ outcome: undo.previousOutcome }).where(eq(planSlot.id, undo.slotId));
+    } else if (undo.kind === "slot_outcomes") {
+      // WP-6.1: a bulk day check-off undoes as one unit — every slot it marked.
+      for (const p of undo.previous) await tx.update(planSlot).set({ outcome: p.previousOutcome }).where(eq(planSlot.id, p.slotId));
     } else {
       for (const p of undo.previous) await tx.update(planSlot).set({ sharedRecipeId: p.recipeId }).where(eq(planSlot.id, p.slotId));
     }
@@ -351,6 +369,7 @@ export interface PlanWeekView {
     title: string;
     kcal: number | null;
     memberIds: string[];
+    outcome: SlotOutcomeValue | null;
   }>;
 }
 
@@ -394,6 +413,7 @@ export async function currentWeekPlanView(db: Db, householdId: string): Promise<
         title: s.sharedRecipeId ? titleById.get(s.sharedRecipeId) ?? "" : "",
         kcal: s.sharedRecipeId ? kcalById.get(s.sharedRecipeId) ?? null : null,
         memberIds: members.filter((m) => m.slotId === s.id).map((m) => m.memberId),
+        outcome: s.outcome,
       }))
       .sort((a, b) => (a.date === b.date ? a.mealType.localeCompare(b.mealType) : a.date.localeCompare(b.date))),
   };

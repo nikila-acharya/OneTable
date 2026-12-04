@@ -17,3 +17,6 @@
 .ot-plan-sheet ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ot-plan-sheet li { display: flex; align-items: center; gap: 8px; justify-content: space-between; border: 1px solid var(--ot-border, #e5e7eb); border-radius: 10px; padding: 10px; }
 button.ot-linkbtn { background: none; border: none; color: var(--ot-accent, #0366d6); cursor: pointer; padding: 0; font-size: 0.85rem; }
+.ot-plan-day-btns { display: flex; align-items: baseline; gap: 14px; }
+button.ot-checkbtn { border: 1px solid var(--ot-border, #e5e7eb); border-radius: 999px; background: var(--ot-surface, #fff); color: var(--ok, #1a7f37); cursor: pointer; padding: 3px 10px; font-size: 0.85rem; }
+button.ot-checkbtn:disabled { opacity: 0.55; cursor: default; }
