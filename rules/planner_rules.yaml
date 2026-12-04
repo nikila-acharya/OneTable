@@ -115,3 +115,20 @@ rules:
     confidence: Certain
     reviewed_by: null
     reviewed_on: null
+
+  - id: ST-slot-time-cap
+    description: Weeknight reality — cooked lunches/dinners stay within a 40-minute budget and breakfasts within 15 (PRD 5.1)
+    applies_to: { scope: slot_candidate_list, unit: minutes }
+    type: hard
+    check: prep_minutes + cook_minutes <= slot budget (lunch/dinner 40, breakfast 15)
+    params: { cooked_meal_max_minutes: 40, breakfast_max_minutes: 15 }
+    # Declared, not yet enforced (WP-3.7 adds it as the honest marker, exactly
+    # like SG02): the planner carries prep/cook minutes but filters only by
+    # allergens and energy bands. tests/safety pins both facts.
+    enforced: false
+    source:
+      name: OneTable PRD 5.1 — family needs (weeknight meals in under 30 minutes, quick breakfasts)
+      url: https://github.com/nikila-acharya/OneTable/blob/main/docs/PRD.md
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
