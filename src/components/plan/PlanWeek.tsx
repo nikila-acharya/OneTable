@@ -202,7 +202,9 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
                     onClick={() => void mark(s, "skipped")}>
                     Skipped
                   </button>
-                  <button type="button" className="ot-linkbtn" aria-label={`Mark ${s.mealType} on ${date} eaten out`} disabled={busy}
+                  {/* axe (WCAG 2.5.3, S7 e2e) flagged the old "…eaten out" name: the visible
+                      text "Ate out" was not contained in it. DB vocabulary stays eaten_out. */}
+                  <button type="button" className="ot-linkbtn" aria-label={`Mark ${s.mealType} on ${date} ate out`} disabled={busy}
                     onClick={() => void mark(s, "eaten_out")}>
                     Ate out
                   </button>
