@@ -1,0 +1,59 @@
+/* The Chat tab reuses the ChatUI component's class names; these rules keep
+   the app's token palette (tokens.css) instead of the component's old export. */
+.ot-chat-page {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 4rem);
+}
+
+.ot-chat-page .chat-ui {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.ot-chat-page .chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ot-chat-page .message {
+  max-width: 80%;
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--ot-border, #d9d4cc);
+  background: var(--ot-surface, #fff);
+}
+
+.ot-chat-page .message-user {
+  align-self: flex-end;
+  background: var(--ot-accent-soft, #eef3ec);
+}
+
+.ot-chat-page .message-assistant {
+  align-self: flex-start;
+}
+
+.ot-chat-page .chat-input {
+  display: flex;
+  gap: 0.5rem;
+  padding: 1rem;
+  border-top: 1px solid var(--ot-border, #d9d4cc);
+}
+
+.ot-chat-page .chat-input input {
+  flex: 1;
+  padding: 0.6rem 0.8rem;
+  font-size: 1rem;
+}
+
+.ot-chat-page .card {
+  border: 1px solid var(--ot-border, #d9d4cc);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  margin-top: 0.5rem;
+}

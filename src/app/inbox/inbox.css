@@ -1,0 +1,43 @@
+/* Inbox tab (AG05). Token palette via fallbacks so this file never blocks a
+   first paint; text colour inherits from the app body (contrast-tested there). */
+.ot-inbox-page {
+  padding: 1.5rem;
+  max-width: 46rem;
+}
+
+.ot-inbox-msg {
+  min-height: 1.5rem;
+}
+
+.ot-approval-list,
+.ot-action-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ot-approval-card {
+  border: 1px solid var(--ot-border, #d9d4cc);
+  border-radius: 0.6rem;
+  padding: 0.9rem 1rem;
+  background: var(--ot-surface, #fffdf9);
+}
+
+.ot-approval-decided {
+  opacity: 0.75;
+}
+
+.ot-approval-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.ot-action-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}

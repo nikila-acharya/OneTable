@@ -5,10 +5,48 @@
  * Enforces budget limits across the team and hub-and-spoke architecture.
  */
 
-import type { AgentExecutionContext, DelegationResult, LLMToolCall } from "./runtime";
+import type { AgentExecutionContext, DelegationResult } from "./runtime";
 import { AgentRuntime, LLMClient } from "./runtime";
 import { getAgentConfig } from "./roster";
 import type { SafetyGuardian } from "./safety-guardian";
+import type { GuardianDecisionRecord } from "./safety-rules";
+
+/**
+ * A household member as the Guardian needs them for under-18 rules. The chat
+ * route loads these from the DB — the coordinator must never screen a message
+ * against an empty roster.
+ */
+export interface GuardianMember {
+  memberId: string;
+  name: string;
+  birthYear: number;
+}
+
+/**
+ * Specialist delegation seam (WP-4.3 over the WP-0.5 tool registry).
+ * The DB-backed implementation lives in src/lib/agents/team.ts and runs every
+ * tool through ToolRegistry.call, which enforces roster + permission level +
+ * the two-phase approval check and writes the action log. The runtime layer
+ * itself stays db-free so it unit-tests in jsdom like the rest of src/agent.
+ */
+export interface SpecialistProposal {
+  /** Manifest tool name that will execute on approval, e.g. "accept_plan". */
+  tool: string;
+  /** ApprovalStore record id (UUID) the user decides on in the inbox. */
+  approvalId: string;
+  summary: string;
+  /** Exact proposal payload; apply replays it under the bound hash. */
+  input: Record<string, unknown>;
+}
+
+export interface SpecialistOutput {
+  summary?: string;
+  card?: RichCard;
+  approvals?: SpecialistProposal[];
+  code?: string;
+}
+
+export type SpecialistDelegate = (task: SpecialistTask) => Promise<DelegationResult>;
 
 /**
  * Specialist task request for delegation.
@@ -49,6 +87,8 @@ export interface CoordinatorResponse {
     expiresAt: string;
     /** Which tool(s) the decision authorises, e.g. "propose:planner+grocery". */
     tool?: string;
+    /** Registry approval rows merged into this one card (P-level proposals). */
+    approvals?: SpecialistProposal[];
   };
   delegationsSummary?: {
     agentsInvolved: string[];
@@ -59,6 +99,11 @@ export interface CoordinatorResponse {
     toolCallsRemaining: number;
     delegationsRemaining: number;
   };
+  /** Every Guardian verdict this turn, in check order — the route persists
+   *  them to guardian_decision (PRD 4.2 records; the R3 eval suite reads them). */
+  guardianRecords?: GuardianDecisionRecord[];
+  /** True when the input check blocked the request (run must end 'blocked'). */
+  blocked?: boolean;
   error?: string;
 }
 
@@ -85,6 +130,7 @@ export interface UserIntent {
 export class Coordinator {
   private llm: LLMClient;
   private config = getAgentConfig("coordinator");
+  private delegateFn: SpecialistDelegate | null;
   private delegationResults: Array<{
     task: SpecialistTask;
     result: DelegationResult;
@@ -94,27 +140,39 @@ export class Coordinator {
     private context: AgentExecutionContext,
     private runtime: AgentRuntime,
     private guardian: SafetyGuardian,
+    /** Registry-backed dispatcher; omit to keep delegations honestly refused. */
+    delegate?: SpecialistDelegate,
   ) {
     this.llm = new LLMClient(this.config.model);
+    this.delegateFn = delegate ?? null;
   }
 
   /**
    * Main orchestration method: receive user request, route to specialists, merge results.
+   * `members` feeds the Guardian's under-18 rules — always pass the real household
+   * roster (the chat route loads it); the default [] exists for unit tests only.
    */
-  async handleUserRequest(userMessage: string): Promise<CoordinatorResponse> {
+  async handleUserRequest(
+    userMessage: string,
+    members: GuardianMember[] = [],
+  ): Promise<CoordinatorResponse> {
+    const guardianRecords: GuardianDecisionRecord[] = [];
     try {
       // 1. Safety check: let Guardian screen input
       const guardianCheck = await this.guardian.checkInputMessage(
         `msg-${Date.now()}`,
         userMessage,
-        [], // TODO: pass real household members
+        members,
       );
+      guardianRecords.push(guardianCheck.record);
 
       if (guardianCheck.decision === "block") {
         return {
           success: false,
+          blocked: true,
           message: `I can't help with that. ${guardianCheck.reason}`,
           cards: [],
+          guardianRecords,
           error: guardianCheck.reason,
         };
       }
@@ -134,6 +192,7 @@ export class Coordinator {
             message: "I've used my delegation budget this turn. Let me summarize what we've done so far.",
             cards: [],
             budgetStatus,
+            guardianRecords,
             delegationsSummary: {
               agentsInvolved: [],
               tasksCompleted: 0,
@@ -185,20 +244,24 @@ export class Coordinator {
       const outputCheck = await this.guardian.checkOutputMessage(
         `msg-${Date.now()}`,
         merged.message,
-        [], // TODO: pass real household members
+        members,
       );
+      guardianRecords.push(outputCheck.record);
 
       if (outputCheck.decision === "replace") {
         merged.message = `[Message safety check] ${outputCheck.reason}`;
       }
 
-      // 8. Return merged response
+      // 8. Return merged response. Every verdict the Guardian issued this turn
+      // rides along for the route to persist to guardian_decision (WP-4.2).
+      merged.guardianRecords = guardianRecords;
       return merged;
     } catch (error) {
       return {
         success: false,
         message: `An error occurred: ${error instanceof Error ? error.message : String(error)}`,
         cards: [],
+        guardianRecords,
         error: String(error),
       };
     }
@@ -308,7 +371,9 @@ export class Coordinator {
   }
 
   /**
-   * Delegate a task to a specialist and track budget.
+   * Delegate a task to a specialist and track budget. With no dispatcher wired
+   * (plain unit-test construction, or a specialist that is not wired yet) the
+   * result is an honest failure — never a mock "success" the user could act on.
    */
   private async delegateToSpecialist(task: SpecialistTask): Promise<DelegationResult | null> {
     // Record delegation in budget
@@ -318,19 +383,32 @@ export class Coordinator {
       return null;
     }
 
-    // In real implementation, this would call the specialist agent
-    // For now, return a mock result
-    const result: DelegationResult = {
-      success: true,
-      agentRole: task.agent,
-      taskSummary: task.description,
-      output: {
-        status: `${task.agent} processed request`,
-        details: "Mock specialist response",
-      },
-      toolsCalled: 2,
-      tokensUsed: 200,
-    };
+    let result: DelegationResult;
+    if (this.delegateFn) {
+      try {
+        result = await this.delegateFn(task);
+      } catch (error) {
+        // The dispatcher threw (service crash): the delegation is spent, the
+        // user hears about it. Swallowing this would resurrect the silent-mock era.
+        result = {
+          success: false,
+          agentRole: task.agent,
+          taskSummary: task.description,
+          error: `specialist_error: ${error instanceof Error ? error.message : String(error)}`,
+          toolsCalled: 0,
+          tokensUsed: 0,
+        };
+      }
+    } else {
+      result = {
+        success: false,
+        agentRole: task.agent,
+        taskSummary: task.description,
+        error: "specialist_not_wired",
+        toolsCalled: 0,
+        tokensUsed: 0,
+      };
+    }
 
     this.runtime.recordTokens(this.context, result.tokensUsed);
     return result;
@@ -339,74 +417,81 @@ export class Coordinator {
   /**
    * Merge specialist results into one coordinator response.
    * One approval card per user request (not one per specialist).
+   *
+   * The reply text is built from what ACTUALLY happened: successes quote the
+   * specialist's own result summary, failures name their code. The old fixed
+   * strings ("I've drafted your meal plan…") announced work no tool had done.
    */
   private mergeSpecialistResults(results: DelegationResult[], intent: UserIntent): CoordinatorResponse {
     const agentsInvolved = [...new Set(results.map((r) => r.agentRole))];
-    const messages: string[] = [];
     const cards: RichCard[] = [];
 
-    for (const result of results) {
+    const lines = results.map((result) => {
+      const output = result.output as SpecialistOutput | undefined;
       if (result.success) {
-        messages.push(`✓ ${result.agentRole}: ${result.taskSummary}`);
-      } else {
-        messages.push(`✗ ${result.agentRole}: ${result.error}`);
+        if (output?.card) cards.push(output.card);
+        return `✓ ${result.agentRole}: ${output?.summary ?? result.taskSummary}`;
       }
-    }
+      return `✗ ${result.agentRole}: ${result.error ?? "failed"}`;
+    });
 
-    // Create one summary message
-    const mainMessage =
-      intent.type === "plan_meals"
-        ? `I've drafted your meal plan and grocery list. Ready to review?`
-        : intent.type === "import_recipes"
-          ? `I've processed ${results.length} recipe import(s). Here's what came in.`
-          : `I've updated your household. Here's a summary:`;
+    const succeeded = results.filter((r) => r.success).length;
+    const header =
+      succeeded === 0
+        ? "I could not complete that request:"
+        : succeeded === results.length
+          ? `Done — ${results.length} task(s) completed. Details below${
+              intent.type === "plan_meals" ? " — your Plan tab shows the week" : ""
+            }: `
+          : "Partly done — some steps failed:";
 
     return {
       success: results.every((r) => r.success),
-      message: mainMessage,
+      message: `${header}\n${lines.join("\n")}`,
       cards,
       delegationsSummary: {
         agentsInvolved,
-        tasksCompleted: results.filter((r) => r.success).length,
-        tasksSkipped: results.filter((r) => !r.success).length,
+        tasksCompleted: succeeded,
+        tasksSkipped: results.length - succeeded,
       },
       budgetStatus: this.runtime.getBudgetStatus(this.context),
     };
   }
 
   /**
-   * Determine if we should create an approval card (P-level actions).
+   * Determine if we should create an approval card: only real P-level
+   * proposals (registry approval_requested results) qualify. A-level results
+   * have already executed and are notified in the reply, not gated.
    */
   private shouldCreateApprovalCard(results: DelegationResult[]): boolean {
-    // Create approval card if any specialist returned a P-level proposal
-    return results.length > 0 && results.some((r) => r.output && typeof r.output === "object");
+    return results.some((r) => this.collectProposals(r).length > 0);
+  }
+
+  private collectProposals(result: DelegationResult): SpecialistProposal[] {
+    const output = result.output as SpecialistOutput | undefined;
+    return Array.isArray(output?.approvals) ? output.approvals : [];
   }
 
   /**
    * Create a single approval card merging all specialist proposals.
+   * `approvals` carries the registry rows: the user's inbox decision on each
+   * card entry binds to the exact stored payload hash (WP-0.5 handleP).
    */
   private createApprovalCard(
     results: DelegationResult[],
   ): CoordinatorResponse["approvalCard"] {
-    const diffs: Record<string, unknown> = {};
-
-    // Merge diffs from all specialists into one card
-    for (const result of results) {
-      if (result.output && typeof result.output === "object") {
-        const output = result.output as Record<string, unknown>;
-        if (output.diff) {
-          Object.assign(diffs, output.diff);
-        }
-      }
-    }
-
-    const roles = [...new Set(results.map((r) => r.agentRole))].sort();
+    const proposals = results.flatMap((r) => this.collectProposals(r));
+    const tools = [...new Set(proposals.map((p) => p.tool))].sort();
     return {
       id: `approval-${Date.now()}`,
-      summary: `Plan and grocery list (from ${results.map((r) => r.agentRole).join(", ")})`,
-      diff: diffs,
+      summary:
+        proposals.length === 1
+          ? proposals[0]!.summary
+          : `One card, ${proposals.length} steps:\n${proposals.map((p) => `• ${p.summary}`).join("\n")}`,
+      diff: { proposals },
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(), // 7 days
-      tool: `propose:${roles.join("+")}`,
+      tool: `propose:${tools.join("+")}`,
+      approvals: proposals,
     };
   }
 
@@ -442,20 +527,14 @@ export class Coordinator {
   async runWeeklySchedule(): Promise<CoordinatorResponse> {
     console.log("Running scheduled weekly cycle...");
 
-    // 1. Weekly Reviewer runs first
+    // 1. Weekly Reviewer runs first. A failed/absent reviewer must not abort
+    // the cycle silently — it is merged below like any other step, and the
+    // user (and the dispatcher's run row) sees which part did not happen.
     const reviewerResult = await this.delegateToSpecialist({
       agent: "reviewer",
       description: "Review last week's outcomes and update preferences",
       inputs: { lookback_days: 7 },
     });
-
-    if (!reviewerResult || !reviewerResult.success) {
-      return {
-        success: false,
-        message: "Weekly review failed",
-        cards: [],
-      };
-    }
 
     // 2. Meal Planner drafts plan
     const plannerResult = await this.delegateToSpecialist({
@@ -480,8 +559,13 @@ export class Coordinator {
       priority: "high",
     });
 
-    merged.approvalCard = this.createApprovalCard(results);
-    merged.message = "Next week's plan and grocery list are ready for review.";
+    if (this.shouldCreateApprovalCard(results)) {
+      merged.approvalCard = this.createApprovalCard(results);
+    }
+    const drafted = plannerResult?.success && groceryResult?.success;
+    merged.message = drafted
+      ? `Next week's plan and grocery list are ready for review.\n${merged.message}`
+      : `The weekly cycle ran but not everything succeeded:\n${merged.message}`;
 
     return merged;
   }
@@ -515,12 +599,16 @@ export class Coordinator {
     });
 
     const results = [reflowResult, groceryResult].filter((r) => r !== null) as DelegationResult[];
-    return this.mergeSpecialistResults(results, {
+    const merged = this.mergeSpecialistResults(results, {
       type: "plan_meals",
       summary: "Reflow after meal skipped",
       specialists: ["planner", "grocery"],
       priority: "high",
     });
+    if (this.shouldCreateApprovalCard(results)) {
+      merged.approvalCard = this.createApprovalCard(results);
+    }
+    return merged;
   }
 
   /**

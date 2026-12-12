@@ -16,6 +16,7 @@ import {
   agentMessage,
   agentRun,
   approval,
+  guardianDecision,
   member,
 } from "../../../db/schema";
 import type { Db } from "../db";
@@ -306,4 +307,97 @@ export async function householdInsights(db: Db, householdId: string): Promise<In
       .filter((c) => c.memberId === m.id)
       .map((c) => ({ weekStart: String(c.weekStart), status: c.status, note: c.note })),
   }));
+}
+
+// ---------- WP-4.3/4.4 chat + inbox additions --------------------------------
+
+export interface MessageView {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+}
+
+/** Last `limit` messages of the household's thread, oldest first. The chat
+ *  page needs history on load (the thread lives in agent_message, so a reload
+ *  or a second device shows the same conversation). */
+export async function listMessages(
+  db: Db,
+  householdId: string,
+  limit = 50,
+): Promise<MessageView[]> {
+  const [conversation] = await db
+    .select({ id: agentConversation.id })
+    .from(agentConversation)
+    .where(eq(agentConversation.householdId, householdId))
+    .orderBy(desc(agentConversation.createdAt))
+    .limit(1);
+  if (!conversation) return [];
+
+  const rows = await db
+    .select({
+      id: agentMessage.id,
+      role: agentMessage.role,
+      content: agentMessage.content,
+      createdAt: agentMessage.createdAt,
+    })
+    .from(agentMessage)
+    .where(eq(agentMessage.conversationId, conversation.id))
+    .orderBy(desc(agentMessage.createdAt), desc(agentMessage.id))
+    .limit(Math.max(1, Math.min(limit, 200)));
+
+  return rows
+    .reverse()
+    .map((r) => ({
+      id: r.id,
+      // The enum has user|assistant|tool|system; the chat thread renders every
+      // non-user role as an assistant turn (tool/system rows never come from this app).
+      role: r.role === "user" ? ("user" as const) : ("assistant" as const),
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+    }));
+}
+
+/** The household roster in the shape the Guardian's under-18 rules read.
+ *  birthYm is "YYYY-MM"; only the year is needed here and it never leaves
+ *  the server-side check (SG04 uses it to find children, nothing else). */
+export async function guardianMembersFor(
+  db: Db,
+  householdId: string,
+): Promise<Array<{ memberId: string; name: string; birthYear: number }>> {
+  const rows = await db
+    .select({ id: member.id, name: member.name, birthYm: member.birthYm })
+    .from(member)
+    .where(eq(member.householdId, householdId));
+  return rows.map((r) => ({
+    memberId: r.id,
+    name: r.name,
+    birthYear: Number(r.birthYm.slice(0, 4)) || new Date().getUTCFullYear(),
+  }));
+}
+
+/**
+ * Persist one Guardian verdict (WP-4.2 "guardian_decision records"). The run
+ * owns the row, so PV03 erasure and household scoping come free. `reasonCode`
+ * carries the failed-check text; never the message body (NF-P6 discipline:
+ * a blocked message can quote a child's name, the code must not).
+ */
+export async function recordGuardianDecision(
+  db: Db,
+  args: {
+    runId: string;
+    stage: "input" | "output" | "proposal" | "tip";
+    verdict: "pass" | "block" | "replace";
+    reasonCode?: string | null;
+    fixedMessageId?: string | null;
+  },
+): Promise<void> {
+  await db.insert(guardianDecision).values({
+    runId: args.runId,
+    stage: args.stage,
+    verdict: args.verdict,
+    reasonCode:
+      args.reasonCode != null ? args.reasonCode.slice(0, 500) : null,
+    fixedMessageId: args.fixedMessageId ?? null,
+  });
 }

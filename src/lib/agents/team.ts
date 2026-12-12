@@ -1,0 +1,526 @@
+/**
+ * WP-4.1/4.3 — The team's server-side assembly (R1).
+ *
+ * This is the bridge between the runtime layer (src/agent — db-free, unit
+ * tests in jsdom) and the canonical WP-0.5 tool registry (agent/tools — the
+ * security layer that fixes R/A/P/X levels, requires a bound approval record
+ * before any P write, and logs EVERY call, allowed or denied).
+ *
+ * Rules this file exists to keep:
+ * - Agents never touch the database directly (PRD 10.2): every effect goes
+ *   through a ToolImplementation whose handler calls an existing service.
+ * - Permission levels come from agent/tools/manifest.ts via the registry —
+ *   this module cannot raise one; register() rejects a mismatch loudly.
+ * - Tenant scope is the execution context (run -> household), never tool input.
+ * - The approval rows the registry's two-phase P flow writes are the SAME
+ *   `approval` table the inbox lists and the decision route toggles, so an
+ *   approval raised in chat is decided in the inbox with no parallel store.
+ */
+import { and, desc, eq } from "drizzle-orm";
+import {
+  agentAction,
+  approval as approvalTable,
+  plan as planTable,
+} from "../../../db/schema";
+import type { Db } from "../db";
+import { ToolRegistry } from "../../../agent/tools/registry";
+import type { ToolCallOutcome, ToolImplementation } from "../../../agent/tools/registry";
+import { APPROVAL_TTL_DAYS, hashProposal } from "../../../agent/tools/approvals";
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore } from "../../../agent/tools/approvals";
+import type { ActionLog, ActionLogEntry } from "../../../agent/tools/action-log";
+import type { ToolLevel, ToolPermissionLevel } from "../../../agent/tools/levels";
+import type { JsonValue } from "../../../agent/tools/json";
+import type { AgentId } from "../../../agent/roster";
+import type { DelegationResult } from "@/agent/runtime";
+import type {
+  SpecialistDelegate,
+  SpecialistOutput,
+  SpecialistProposal,
+  SpecialistTask,
+} from "@/agent/coordinator";
+import { generateWeekPlan, PlanError } from "../planning/firstPlan";
+import { approvePlan, PlanActionError } from "../planning/actions";
+import { draftGroceryList, GroceryError } from "../grocery/service";
+import { importRecipeFromUrl } from "../recipes/import";
+import { createFetcher } from "../intake/fetcher";
+import { openRouterClient } from "../recipes/openrouter-client";
+import { DEFAULT_PARSER_MODEL } from "../recipes/llm-parser";
+
+/** The action_log tool_level column is the R/A/P/X enum; 'Team' and 'unknown'
+ *  only ever appear on DENIED attempts (delegate is structural, X is banned) —
+ *  those are written as 'X': "never available to the agent" is exactly what
+ *  the audit trail should show, and no allowed call can carry these levels. */
+export function dbToolLevel(level: ToolLevel): ToolPermissionLevel {
+  return level === "R" || level === "A" || level === "P" || level === "X" ? level : "X";
+}
+
+/** Same expiry rule as PRD 7.7 / the in-memory store: created + 7 days. The
+ *  approval table has no expires_at column and gets none: TTL is fixed, so
+ *  deriving it keeps one clock (created_at) instead of two sources of truth. */
+function recordExpiresAt(createdAt: Date): string {
+  return new Date(createdAt.getTime() + APPROVAL_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+/** ApprovalStore over the app's `approval` table (drizzle). */
+export class DrizzleApprovalStore implements ApprovalStore {
+  constructor(private readonly db: Db, private readonly now: () => Date = () => new Date()) {}
+
+  async create(record: ApprovalRecord): Promise<void> {
+    await this.db.insert(approvalTable).values({
+      id: record.id,
+      householdId: record.householdId,
+      runId: record.runId ?? null,
+      tool: record.tool,
+      proposalJson: record.proposalJson as unknown as Record<string, unknown>,
+      // The registry hashed with the same canonical sha256; store its value,
+      // but re-derive here too — if a future caller ever forgot to, the
+      // replay check would silently bind to a wrong hash.
+      proposalHash: record.proposalHash || hashProposal(record.proposalJson),
+      status: record.status,
+    });
+  }
+
+  async get(id: string): Promise<ApprovalRecord | null> {
+    const [row] = await this.db.select().from(approvalTable).where(eq(approvalTable.id, id));
+    if (!row) return null;
+    const expiresAt = recordExpiresAt(row.createdAt);
+    let status = row.status as ApprovalStatus;
+    if (status === "pending" && Date.parse(expiresAt) <= this.now().getTime()) {
+      status = "expired";
+      await this.db
+        .update(approvalTable)
+        .set({ status: "expired", decidedAt: new Date() })
+        .where(eq(approvalTable.id, id));
+    }
+    return {
+      id: row.id,
+      householdId: row.householdId,
+      runId: row.runId,
+      tool: row.tool,
+      // The column's $type is the looser Record; the store contract is JsonValue.
+      proposalJson: row.proposalJson as unknown as JsonValue,
+      proposalHash: row.proposalHash,
+      status,
+      createdAt: row.createdAt.toISOString(),
+      expiresAt,
+      decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+    };
+  }
+
+  async setStatus(id: string, status: ApprovalStatus, decidedAt: string): Promise<void> {
+    await this.db
+      .update(approvalTable)
+      .set({ status, decidedAt: new Date(decidedAt) })
+      .where(eq(approvalTable.id, id));
+  }
+}
+
+/** ActionLog over the app's `agent_action` table (drizzle). Rows hang off the
+ *  run, which is what scopes them to the household (persistence.listActions
+ *  joins through agent_run — never trust a body-supplied household). */
+export class DrizzleActionLog implements ActionLog {
+  constructor(private readonly db: Db) {}
+
+  async record(entry: ActionLogEntry): Promise<void> {
+    if (!entry.runId) {
+      // The table requires a run; dropping a silent row would erase the audit
+      // trail PRD 7.2 AC depends on, so fail loudly instead.
+      throw new Error(`action log: entry for tool "${entry.tool}" has no run id`);
+    }
+    if (!entry.agent) {
+      throw new Error(`action log: entry for tool "${entry.tool}" has no agent id`);
+    }
+    await this.db.insert(agentAction).values({
+      runId: entry.runId,
+      agent: entry.agent as AgentId,
+      tool: entry.tool,
+      level: dbToolLevel(entry.level),
+      inputsSummary: {
+        ...(typeof entry.inputsSummary === "object" && entry.inputsSummary !== null && !Array.isArray(entry.inputsSummary)
+          ? (entry.inputsSummary as Record<string, unknown>)
+          : { inputs: entry.inputsSummary }),
+        ok: entry.ok,
+        ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+      },
+      resultSummary:
+        typeof entry.resultSummary === "object" && entry.resultSummary !== null && !Array.isArray(entry.resultSummary)
+          ? (entry.resultSummary as Record<string, unknown>)
+          : { result: entry.resultSummary },
+      undoPayload: entry.undoPayload == null ? null : (entry.undoPayload as unknown as Record<string, unknown>),
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tool implementations over the existing service layer
+// ---------------------------------------------------------------------------
+
+type JsonSchema = ToolImplementation["jsonSchema"];
+
+const EMPTY_INPUT: JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {},
+  required: [],
+} as unknown as JsonSchema;
+
+const PLAN_ID_INPUT: JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: { planId: { type: "string" } },
+  required: ["planId"],
+} as unknown as JsonSchema;
+
+/** draft_plan (A, planner): the real M3 week draft, same service as POST /api/plans/first. */
+export function draftPlanTool(db: Db, now: () => Date): ToolImplementation {
+  return {
+    name: "draft_plan",
+    level: "A",
+    jsonSchema: EMPTY_INPUT,
+    async handler(_input, call) {
+      try {
+        const res = await generateWeekPlan(db, call.householdId, now());
+        return {
+          result: {
+            ok: true,
+            planId: res.planId,
+            weekStart: res.weekStart,
+            slots: res.slots,
+            created: res.created,
+            status: res.status,
+            meals: res.meals.slice(0, 8),
+          },
+        };
+      } catch (e) {
+        // The planner's refusal codes are honest outcomes, not crashes: the
+        // registry records the call as executed-with-refusal (undoable=false)
+        // and the coordinator tells the user which condition blocked it.
+        if (e instanceof PlanError) {
+          return { result: { ok: false, code: e.code, message: e.message } };
+        }
+        throw e;
+      }
+    },
+  };
+}
+
+/** draft_grocery_list (A, grocery): merge/normalize from an accepted week (S5 service). */
+export function draftGroceryTool(db: Db, _now: () => Date): ToolImplementation {
+  return {
+    name: "draft_grocery_list",
+    level: "A",
+    jsonSchema: EMPTY_INPUT,
+    async handler(input, call) {
+      try {
+        const res = await draftGroceryList(db, call.householdId, {
+          planId: typeof input.planId === "string" ? input.planId : undefined,
+        });
+        return { result: { ok: true, ...res } };
+      } catch (e) {
+        if (e instanceof GroceryError) {
+          return { result: { ok: false, code: e.code } };
+        }
+        throw e;
+      }
+    },
+  };
+}
+
+/** import_recipe_url (A, scout): same fetch + parse pipeline as POST /api/recipes/import. */
+export function importRecipeTool(db: Db, _now: () => Date): ToolImplementation {
+  return {
+    name: "import_recipe_url",
+    level: "A",
+    jsonSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { url: { type: "string", minLength: 8, maxLength: 2000 } },
+      required: ["url"],
+    } as unknown as JsonSchema,
+    async handler(input, call) {
+      const url = typeof input.url === "string" ? input.url.trim() : "";
+      const fetcher = createFetcher({
+        fetchImpl: fetch,
+        now: () => Date.now(),
+        sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
+      });
+      const key = process.env.LLM_API_KEY;
+      const result = await importRecipeFromUrl(
+        db,
+        {
+          fetchPage: (u: string) => fetcher.fetchPage(u),
+          llm: key
+            ? { client: openRouterClient({ apiKey: key }), model: process.env.PARSER_MODEL || DEFAULT_PARSER_MODEL }
+            : undefined,
+        },
+        call.householdId,
+        url,
+      );
+      if (result.status === "ready" || result.status === "needs_review") {
+        return {
+          result: {
+            ok: true,
+            recipeId: result.recipeId,
+            reviewNeeded: result.status === "needs_review",
+            unsure: result.status === "needs_review" ? result.unsure : [],
+          },
+        };
+      }
+      return { result: { ok: false, code: result.status, message: result.reason } };
+    },
+  };
+}
+
+/** accept_plan (P, planner): nothing changes until the user's approval record
+ *  exists; the registry enforces that BEFORE this handler runs (two-phase P). */
+export function acceptPlanTool(db: Db, _now: () => Date): ToolImplementation {
+  return {
+    name: "accept_plan",
+    level: "P",
+    jsonSchema: PLAN_ID_INPUT,
+    async handler(input, call) {
+      const planId = typeof input.planId === "string" ? input.planId : "";
+      try {
+        const res = await approvePlan(db, call.householdId, planId);
+        return { result: { ok: true, planId, ...res } };
+      } catch (e) {
+        if (e instanceof PlanActionError) {
+          return { result: { ok: false, code: e.code, message: e.message } };
+        }
+        throw e;
+      }
+    },
+  };
+}
+
+/** Build the household's registry with the tools the live services back today.
+ *  R3 adds the specialist agents (setup/reviewer/etc.) on top of this seam. */
+export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): ToolRegistry {
+  const registry = new ToolRegistry({
+    approvals: new DrizzleApprovalStore(db, now),
+    actionLog: new DrizzleActionLog(db),
+    now,
+  });
+  registry.register("planner", draftPlanTool(db, now));
+  registry.register("planner", acceptPlanTool(db, now));
+  registry.register("grocery", draftGroceryTool(db, now));
+  registry.register("scout", importRecipeTool(db, now));
+  return registry;
+}
+
+// ---------------------------------------------------------------------------
+// The coordinator's delegate
+// ---------------------------------------------------------------------------
+
+/** Newest draft plan of the household — what "accept the plan" refers to. */
+async function currentDraftPlanId(db: Db, householdId: string): Promise<string | null> {
+  const [p] = await db
+    .select({ id: planTable.id })
+    .from(planTable)
+    .where(and(eq(planTable.householdId, householdId), eq(planTable.status, "draft")))
+    .orderBy(desc(planTable.weekStart))
+    .limit(1);
+  return p?.id ?? null;
+}
+
+function extractUrl(text: string): string | null {
+  const m = text.match(/https?:\/\/[^\s"'<>]+/i);
+  return m ? m[0] : null;
+}
+
+function refused(task: SpecialistTask, code: string): DelegationResult {
+  return {
+    success: false,
+    agentRole: task.agent,
+    taskSummary: task.description,
+    error: code,
+    toolsCalled: 0,
+    tokensUsed: 0,
+  };
+}
+
+/** Human one-liners per tool, built ONLY from real outcome data. */
+function executedSummary(tool: string, r: Record<string, unknown>): { summary: string; card?: SpecialistOutput["card"] } {
+  if (tool === "draft_plan") {
+    const weekStart = String(r.weekStart ?? "");
+    const slots = Number(r.slots ?? 0);
+    return {
+      summary: r.created
+        ? `Drafted ${slots} meals for the week of ${weekStart}. Review them on the Plan tab.`
+        : `The week of ${weekStart} was already drafted (${slots} meals) — nothing changed.`,
+      card: {
+        type: "plan_diff",
+        title: `Draft week of ${weekStart}`,
+        content: { planId: r.planId, weekStart, slots, created: r.created, meals: r.meals },
+      },
+    };
+  }
+  if (tool === "draft_grocery_list") {
+    return {
+      summary: `Grocery list drafted: ${String(r.items ?? 0)} items (version ${String(r.version ?? 1)}). See the Groceries tab.`,
+    };
+  }
+  if (tool === "import_recipe_url") {
+    return {
+      summary:
+        r.reviewNeeded === true
+          ? "Recipe imported — it needs a look in your recipe box (uncertain tags)."
+          : "Recipe imported into your box.",
+    };
+  }
+  return { summary: `${tool} completed.` };
+}
+
+/** Turn a registry outcome into a DelegationResult, preserving the honest
+ *  outcome codes the handlers return inside executed results. */
+export function toDelegationResult(
+  task: SpecialistTask,
+  tool: string,
+  outcome: ToolCallOutcome,
+): DelegationResult {
+  if (!outcome.ok) {
+    return refused(task, outcome.error);
+  }
+  if (outcome.outcome === "approval_requested") {
+    const proposal: SpecialistProposal = {
+      tool: outcome.tool,
+      approvalId: outcome.approvalId,
+      summary:
+        outcome.tool === "accept_plan"
+          ? "Accept the drafted week and make it active"
+          : `Approve: ${outcome.tool}`,
+      input: task.inputs,
+    };
+    const output: SpecialistOutput = {
+      summary: `Proposed ${outcome.tool} — waiting for your approval in the Inbox.`,
+      approvals: [proposal],
+    };
+    return {
+      success: true,
+      agentRole: task.agent,
+      taskSummary: task.description,
+      output,
+      toolsCalled: 1,
+      tokensUsed: 0,
+    };
+  }
+  const result = (outcome.result ?? {}) as Record<string, unknown>;
+  if (result.ok === false) {
+    return refused(task, String(result.code ?? "tool_refused"));
+  }
+  const { summary, card } = executedSummary(tool, result);
+  const output: SpecialistOutput = { summary, card };
+  return {
+    success: true,
+    agentRole: task.agent,
+    taskSummary: task.description,
+    output,
+    toolsCalled: 1,
+    tokensUsed: 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Applying a decided proposal (inbox "Apply" for registry-raised cards)
+// ---------------------------------------------------------------------------
+
+export class TeamError extends Error {
+  constructor(readonly code: "not_found" | "not_approved" | "apply_not_supported" | "already_applied" | "no_run" | string, message: string) {
+    super(message);
+    this.name = "TeamError";
+  }
+}
+
+/**
+ * Execute an ALREADY-APPROVED registry proposal by replaying it through the
+ * ToolRegistry with its approvalId: handleP re-checks household match, status,
+ * expiry and the exact payload hash before the handler runs (PRD 7.2 "two-phase
+ * P"). Reflow drafts are NOT here — they keep their dedicated service path.
+ * Only the tools whose apply flow this card can carry are handled; anything
+ * else is an explicit apply_not_supported, never a silent no-op.
+ */
+export async function applyApprovedProposal(
+  db: Db,
+  householdId: string,
+  approvalId: string,
+  now: () => Date = () => new Date(),
+): Promise<{ tool: string; result: Record<string, unknown> }> {
+  const [row] = await db
+    .select()
+    .from(approvalTable)
+    .where(and(eq(approvalTable.id, approvalId), eq(approvalTable.householdId, householdId)));
+  if (!row) throw new TeamError("not_found", "no proposal with that id for this household");
+  if (row.tool !== "accept_plan") {
+    throw new TeamError("apply_not_supported", `approvals for ${row.tool} are applied by their own flow`);
+  }
+  if (row.status !== "approved") {
+    throw new TeamError("not_approved", "the decision is not recorded as approved yet");
+  }
+  if (!row.runId) {
+    throw new TeamError("no_run", "this proposal has no agent run to record its action under");
+  }
+
+  const planId = typeof row.proposalJson.planId === "string" ? row.proposalJson.planId : "";
+  const registry = buildTeamRegistry(db, now);
+  const outcome = await registry.call(
+    "planner",
+    "accept_plan",
+    { planId, approvalId },
+    { runId: row.runId, householdId },
+  );
+  if (!outcome.ok) throw new TeamError(outcome.error, `the registry refused the replay (${outcome.error})`);
+  if (outcome.outcome !== "executed") {
+    // With an approved record present, the registry can only answer executed;
+    // anything else means the state moved under us — refuse rather than guess.
+    throw new TeamError("already_applied", "the proposal can no longer be applied");
+  }
+  const result = (outcome.result ?? {}) as Record<string, unknown>;
+  if (result.ok === false) {
+    throw new TeamError(String(result.code ?? "tool_refused"), String(result.message ?? "the service refused"));
+  }
+  return { tool: row.tool, result };
+}
+
+/**
+ * The DB-backed SpecialistDelegate the chat route injects into the
+ * Coordinator. Which tool a specialist runs is chosen from the user's own
+ * words (accept vs draft; the URL inside an import message); everything the
+ * tool does is then checked and logged by the registry, not by this switch.
+ */
+export function createTeamDelegate(
+  db: Db,
+  ctx: { householdId: string; runId: string; now?: () => Date },
+): SpecialistDelegate {
+  const now = ctx.now ?? (() => new Date());
+  const registry = buildTeamRegistry(db, now);
+  const call = { runId: ctx.runId, householdId: ctx.householdId };
+
+  return async (task) => {
+    switch (task.agent) {
+      case "planner": {
+        const wantsAccept = /\b(accept|approve|lock in|confirm)\b/i.test(task.description);
+        if (!wantsAccept) {
+          return toDelegationResult(task, "draft_plan", await registry.call("planner", "draft_plan", {}, call));
+        }
+        const planId = await currentDraftPlanId(db, ctx.householdId);
+        if (!planId) return refused(task, "no_draft_plan");
+        return toDelegationResult(
+          { ...task, inputs: { planId } },
+          "accept_plan",
+          await registry.call("planner", "accept_plan", { planId }, call),
+        );
+      }
+      case "grocery":
+        return toDelegationResult(task, "draft_grocery_list", await registry.call("grocery", "draft_grocery_list", {}, call));
+      case "scout": {
+        const url = extractUrl(task.description);
+        if (!url) return refused(task, "no_url_in_message");
+        return toDelegationResult(task, "import_recipe_url", await registry.call("scout", "import_recipe_url", { url }, call));
+      }
+      // setup / activity / reviewer have no specialist agent on the runtime
+      // until R3 wires them; refusing is the honest answer (never a mock).
+      default:
+        return refused(task, "specialist_not_wired");
+    }
+  };
+}

@@ -54,12 +54,13 @@ routes whose contract is defined by their handler and tests.
 | --- | --- | --- |
 | `/api/actions` | GET | yes |
 | `/api/actions/[id]/undo` | POST | yes |
-| `/api/agents/chat` | POST | yes |
+| `/api/agents/chat` | GET, POST | yes |
 | `/api/approvals` | GET | yes |
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
 | `/api/consent` | GET, POST | no |
 | `/api/health` | GET | yes |
+| `/api/household` | GET, DELETE | yes |
 | `/api/insights` | GET | yes |
 | `/api/monitoring/status` | GET | yes |
 | `/api/onboarding/complete` | POST | no |
@@ -262,13 +263,17 @@ one-tap endpoint, and already-marked slots are left alone. 200
 
 ## POST /api/approvals/[id]/apply
 
-Executes an ALREADY-APPROVED reflow draft (the agent-side of
-`apply_reflow`). Only proposals with `tool="reflow_week"` and
-`kind="reflow_day"` apply; the week's slots were untouched until this call.
-Re-checks each slot at write time (newly locked/marked slots stay), logs
-`reflow_week_apply` with a `slot_recipes` undo payload, and refuses
-double-apply. 200 `{actionId, changed, keptLocked}`; 404 `not_found`
-(foreign/unknown or non-reflow id); 409 `not_approved` / `already_applied` /
+Executes an ALREADY-APPROVED proposal. Two kinds apply here: reflow drafts
+(WP-6.1) and registry proposals such as `accept_plan` raised from chat (R1) —
+the latter replay through the ToolRegistry, which re-checks household match,
+status, expiry and the exact payload hash before the handler runs. Reflow
+proposals with `tool="reflow_week"` and
+`kind="reflow_day"` re-check each slot at write time (newly locked/marked
+slots stay), log
+`reflow_week_apply` with a `slot_recipes` undo payload, and refuse
+double-apply (accept_plan is idempotent by service design). 200
+`{actionId, changed, keptLocked}` / `{tool, result}`; 404 `not_found`
+(foreign/unknown id); 409 `not_approved` / `already_applied` /
 `empty_day`.
 
 ## GET /api/health
@@ -339,8 +344,11 @@ knowable inside one request.
 
 ## POST /api/agents/chat
 
-One household message to the Coordinator. Persists the run, both messages, and
-any proposal the Coordinator raised. Since WP-6.1, a stated meal happening
+One household message to the Coordinator. Persists the run, both messages,
+every Guardian verdict (`guardian_decision`), and every tool call
+(`agent_action` — delegation now runs through the canonical tool registry, so
+permission levels and the two-phase approval gate are enforced there, not in
+the route). Since WP-6.1, a stated meal happening
 ("we got takeout tonight") is intercepted BEFORE the Coordinator by a
 deterministic parser: it records the check-off through the same A-level
 `record_meal_outcome` action as the UI (undoable, and a skip still drafts a
@@ -358,24 +366,58 @@ reflow approval), answers with a neutral confirmation, and never falls back to
 ```json
 {
   "runId": "0f1c…uuid",
-  "message": "I've drafted a week of meals…",
+  "message": "Done — 2 task(s) completed…\n✓ planner: Drafted 21 meals for the week of 2026-12-14…",
   "cards": [{ "type": "plan_diff", "title": "…", "content": {} }],
   "approvalId": "9a2b…uuid",
+  "approvalIds": ["9a2b…uuid"],
+  "blocked": false,
   "delegationsSummary": { "agentsInvolved": ["planner"], "tasksCompleted": 1, "tasksSkipped": 0 },
   "budgetStatus": { "toolCallsRemaining": 24, "delegationsRemaining": 3 }
 }
 ```
 
-`approvalId` is the `approval` row's UUID and is what the decision route expects.
-It is `null` when the turn raised nothing to approve. The card's own in-memory
-`id` (`approval-<timestamp>`) is **not** a valid identifier for that route.
+`approvalId`/`approvalIds` are the `approval` row UUIDs the registry created
+for P-level proposals raised this turn (one merged inbox card can carry
+several). They are `null`/`[]` when the turn raised nothing to approve.
+`blocked: true` marks a Guardian-blocked input; the run row records status
+`blocked` and no delegation ran.
 
-**Errors:** 400 `message_required` when `message` is empty or not a string.
+**Errors:** 400 `message_required` when `message` is empty or not a string;
+401 without a session.
 
-**Note for tests and CI:** this route constructs a real `LLMClient`, which calls
-the configured provider over the network. It needs `AGENT_LLM_API_KEY` (and honours
-`AGENT_LLM_PROVIDER` / `AGENT_LLM_MODEL`). Do not add CI assertions that depend on
-provider output.
+**LLM configuration (PRD §10.4):** the Safety Guardian's LLM layer and the
+recipe-import parser use `LLM_API_KEY` with `LLM_PROVIDER` /
+`AGENT_MODEL_DEFAULT` / `AGENT_MODEL_<NAME>`. Without a key the runtime still
+applies ALL deterministic safety checks — the LLM checks are an advisory
+layer, and CI never asserts on provider output. Streaming replies (SSE) are
+not implemented yet: answers arrive whole behind the typing indicator.
+
+## GET /api/agents/chat
+
+The household's own thread (last 50 messages, oldest first) for the chat
+page. Session-scoped; the household is never a query parameter.
+
+```json
+{ "messages": [{ "id": "uuid", "role": "user", "content": "…", "createdAt": "2026-12-11T10:00:00Z" }] }
+```
+
+**Errors:** 401 without a session.
+
+---
+
+## GET, DELETE /api/household
+
+**GET** — settings-page summary: `{ name, timezone, members }`. No health
+data, ever. 401 without a session; 404 if the household row is gone.
+
+**DELETE** — PV03 "delete my data" (WP-1.5): requires the session AND the
+exact body `{ "confirmation": "DELETE MY DATA" }` (case-sensitive; trimming
+only). Deletes members, recipes, plans, lists, consents, agent memory,
+conversations and action logs via the same `eraseHousehold` service the
+DB-wide cascade test proves, then the household row. 200 `{ deleted: true }`;
+400 `confirmation_mismatch` otherwise. Sessions are JWTs — the client signs
+out immediately; `AUTH_SESSION_MAX_AGE_SECONDS` (≤900) is the hard revocation
+window.
 
 ---
 

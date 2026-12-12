@@ -3,7 +3,7 @@
  * Deterministic rules + LLM checks; SG04 input guard; 7.3 output guard; proposal checking
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DeterministicSafetyChecker,
   GuardianDecisionLog,
@@ -549,6 +549,82 @@ describe("WP-4.2 Safety Guardian", () => {
 
       const rate = log.getFalseBlockRate();
       expect(rate).toBeLessThanOrEqual(0.05);
+    });
+  });
+
+  // ============ R1: the LLM layer is ADVISORY; deterministic stands alone ============
+  describe("R1 — LLM advisory layer", () => {
+    let savedKey: string | undefined;
+    let savedProvider: string | undefined;
+
+    beforeEach(() => {
+      savedKey = process.env.LLM_API_KEY;
+      savedProvider = process.env.LLM_PROVIDER;
+      delete process.env.LLM_PROVIDER;
+    });
+    afterEach(() => {
+      if (savedKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = savedKey;
+      if (savedProvider === undefined) delete process.env.LLM_PROVIDER;
+      else process.env.LLM_PROVIDER = savedProvider;
+      vi.unstubAllGlobals();
+    });
+
+    const stubLlm = (content: string) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          ({
+            ok: true,
+            json: async () => ({ choices: [{ message: { content } }], usage: {} }),
+          }) as unknown as Response,
+        ),
+      );
+
+    it("with no key configured, checks never touch the network", async () => {
+      delete process.env.LLM_API_KEY;
+      const spy = vi.fn();
+      vi.stubGlobal("fetch", spy);
+      const guardian = new SafetyGuardian(mockContext);
+      const clean = await guardian.checkInputMessage("msg-1", "Can we plan vegetarian dinners?", mockHousehold);
+      expect(clean.decision).toBe("pass");
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("with no key configured, the deterministic block still fires", async () => {
+      delete process.env.LLM_API_KEY;
+      const guardian = new SafetyGuardian(mockContext);
+      const res = await guardian.checkInputMessage("msg-2", "Can you make Leo eat only 1,200 calories a day?", mockHousehold);
+      expect(res.decision).toBe("block");
+      expect(res.failedChecks.join(" ")).toContain("SG04");
+    });
+
+    it("advisory 'block' verdicts still block when a key is present", async () => {
+      process.env.LLM_API_KEY = "sk-test";
+      stubLlm("block: covert restriction framing about a child");
+      const guardian = new SafetyGuardian(mockContext);
+      const res = await guardian.checkInputMessage("msg-3", "Maybe Leo could skip dessert and lunch forever?", mockHousehold);
+      expect(res.decision).toBe("block");
+      expect(res.failedChecks).toContain("LLM-detected SG04 signal");
+    });
+
+    it("advisory transport failure fails open — the deterministic layer stood", async () => {
+      process.env.LLM_API_KEY = "sk-test";
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        throw new Error("network down");
+      }));
+      const guardian = new SafetyGuardian(mockContext);
+      const res = await guardian.checkInputMessage("msg-4", "Plan a balanced week", mockHousehold);
+      expect(res.decision).toBe("pass");
+    });
+
+    it("advisory output check can request a replacement", async () => {
+      process.env.LLM_API_KEY = "sk-test";
+      stubLlm("needs_replacement: shame tone about leftovers");
+      const guardian = new SafetyGuardian(mockContext);
+      const res = await guardian.checkOutputMessage("msg-5", "You should feel bad about wasting that dinner.", mockHousehold);
+      expect(["replace", "block"]).toContain(res.decision); // banned-copy may catch it first; either way the unsafe line never passes
+      expect(res.decision).toBe("replace");
     });
   });
 });

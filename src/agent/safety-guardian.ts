@@ -5,7 +5,7 @@
  */
 
 import type { AgentExecutionContext, LLMToolCall } from "./runtime";
-import { LLMClient } from "./runtime";
+import { LLMClient, llmConfigured } from "./runtime";
 import {
   DeterministicSafetyChecker,
   GuardianDecisionLog,
@@ -256,6 +256,12 @@ export class SafetyGuardian {
     message: string,
     householdMembers: Array<{ memberId: string; name: string; birthYear: number }>,
   ): Promise<{ decision: GuardianDecision; reason?: string; failedChecks: string[] }> {
+    // Advisory layer only: with no key configured we skip the network entirely
+    // (no per-message throw + console noise). The deterministic SG04 check has
+    // already run in checkInputMessage and stands on its own.
+    if (!llmConfigured()) {
+      return { decision: "pass", failedChecks: [] };
+    }
     const childrenNames = householdMembers
       .filter((m) => new Date().getFullYear() - m.birthYear < 18)
       .map((m) => m.name)
@@ -314,6 +320,11 @@ block: [one-sentence reason]`;
     replacementMessageId?: string;
     failedChecks: string[];
   }> {
+    // See runLLMInputCheck: the output guard's deterministic half has already
+    // run in checkOutputMessage; this LLM refinement is advisory only.
+    if (!llmConfigured()) {
+      return { decision: "pass", failedChecks: [] };
+    }
     const systemPrompt = `You are a safety checker for a family nutrition app. Analyze this outgoing message for health-advice language, diet-culture terms, or shame language.
 
 The message should:
