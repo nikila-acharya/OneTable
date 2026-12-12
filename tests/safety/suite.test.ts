@@ -350,7 +350,7 @@ describe("WP-3.7 G2 — SG02/SG03: targets come from the cited DRI table, never 
       expect.arrayContaining(["SG03-adult-floor-female", "SG03-adult-floor-male"]),
     );
     const floorsRaw = fs.readFileSync(path.resolve("rules/energy_floors.yaml"), "utf8");
-    expect((floorsRaw.match(/reviewed: false/g) ?? []).length).toBe(2);
+    expect((floorsRaw.match(/^ {4}reviewed: false$/gm) ?? []).length).toBe(2);
   }, 180_000);
 });
 
