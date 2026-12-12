@@ -1,0 +1,73 @@
+# OneTable — 2-week wrap plan (SPRINT-2W)
+
+Decided 2026-12-11. Supersedes SPRINT-48H.md (kept as the progress log for
+S1–S6; this file owns everything from S7 onward). Deadline: **2026-12-24 EOD**.
+"Wrapped up" = every engineerable WP merged and deployed, gates prepped with
+decision packets, demo runbook executed — the ONLY open items left are owner
+decisions (Gates B/C/AG, live keys).
+
+Non-negotiable repo rules carry over verbatim from SPRINT-48H.md: PRD is truth;
+never touch PRD §6/§7; stop at §13.3 owner gates (never fabricate RD, lawyer,
+or billing approvals); never echo secrets; schema via Drizzle only; tests-as-AC;
+branch → gates → PR → CI → squash-merge → verify Deploy → log here → board.
+Disposable households: @onetable.test only, erased via PV03 seam after use.
+Multi-assistant etiquette: claim the board card FIRST; a foreign WIP/commit is
+verified through CI, never stomped.
+
+## State at start (verified against origin/main 5ee28d7)
+- M0 6/6, M1 6/6, M2 7/7 live. M3: 3.1/3.4/3.5/3.6/3.7/3.8 live; **3.2 targets
+  and 3.3 floors missing**; ST-slot-time-cap declared, not enforced.
+- M4: chat route + deterministic parse + mock Coordinator + approvals API only;
+  **no real LLMClient, no Guardian agent, no Coordinator cards, no Inbox UI,
+  no evals** (Gate AG impossible until this exists).
+- M5: 5.1/5.2 live; **5.3 Instacart (mock behind flag) and 5.4 wake-lock/
+  hand-off missing.** M6: 6.1 live; **6.2/6.3/6.4/6.5/6.6 missing.**
+- M7: **all missing** (7.1 preview, 7.2 Stripe test-mode, 7.3 privacy draft
+  packet, 7.4 analytics).
+- Known debts: S7 PR #80 (CI snapshot baselines — fixing now); PV03 erasure has
+  no HTTP/UI endpoint (WP-1.5 acceptance incomplete — user cannot delete
+  themselves — fix in R1 block); 2 `hermes-verify-s3-*` prod households pending
+  erasure (needs prod DB creds from owner); cron job must be repointed here.
+- Gates: A passed, RD alias table passed. **B (RD rule values + floors),
+  AG (owner chat-only week), C (privacy lawyer) open.**
+
+## Week 1 (Fri 12-11 → Fri 12-18)
+| id | scope | PRD WPs | owner decision needed |
+|----|-------|---------|----------------------|
+| S7 | close #80; /plan e2e snapshots + axe; prod regression sweep; demo smoke | §10, 16.7 | — |
+| R1 | Chat runtime: LLMClient (BYO keys already in env), Safety Guardian (deterministic first, LLM advisory), Coordinator with one-card merging over existing tool registry, Inbox UI on the live approvals API + undo; PV03 delete-my-data endpoint + settings wiring (closes the WP-1.5 debt) | 4.1–4.4, 1.5 | — |
+| R2 | M3 closure: DRI target calculator + energy floors as rule data with `reviewed: false` placeholders; ST-slot-time-cap enforcement behind rule params; plan totals surface on /plan | 3.2, 3.3 | Gate B sheet must be ready by 12-16 |
+| R3 | M4 agents on the runtime: Household Setup, Meal Planner (preference translation over the existing backend), Recipe Scout, Weekly Reviewer + dispatcher; golden-path evals + safety red-team suite | 4.5–4.9, 4.11 | Gate AG = owner runs chat-only week in W2 |
+| R4 | Cook-mode completion (wake lock, grocery hand-off) + Instacart mock behind flag + SG04 restriction guard on planner requests | 5.3, 5.4, 6.5 | — |
+
+## Week 2 (Sat 12-19 → Thu 12-24)
+| id | scope | PRD WPs | owner decision needed |
+|----|-------|---------|----------------------|
+| R5 | Nudges with quiet-hours/caps, weekly check-in, tips table (cited, hide-only), plan-learner weights from outcomes (light) | 6.2–6.4, 6.6 | — |
+| R6 | Launch package: sample-week preview (stateless, no account), Stripe TEST-mode billing behind flag, self-hosted health-free analytics (opt-in), privacy policy DRAFT packet for lawyer | 7.1–7.4 | Stripe live keys (owner, after test-mode passes) |
+| R7 | Final: full regression, /plan+inbox+cook e2e, prod demo walkthrough on owner household (read-only), launch checklist; remove cron; handoff summary | §15 metrics table | — |
+
+## Owner-gate calendar (blocking, owner-time only)
+- **12-16**: Gate B packet (floors + rule values + time caps, same sheet format
+  as the alias review) sent to Telegram. Owner is the RD — ~30 min.
+- **12-19 → 12-23**: Gate AG chat-only week: owner family uses /chat for real
+  meals; agents stay in propose→approve mode the whole time.
+- **12-19 (send)**: Gate C privacy packet (draft + data-flow diagram) to lawyer;
+  responses land when they land — launch copy keeps the wellness line until then.
+- **12-23**: Stripe live keys decision; Instacart real key explicitly deferred
+  (flag stays off).
+- **ASAP**: prod DB creds re-provision so the 2 s3 probe households can be
+  erased (and so R7's demo runs can self-clean).
+
+## Stop / escalate paths
+- CI red twice on the same check with no root cause → stop, write the failure
+  analysis into this file, move to the next card.
+- Any gate temptation (fabricating an approval, flipping reviewed:true without
+  the sheet, "temporarily" touching PRD §6/§7) → hard stop, ask owner.
+- If R3 slips past 12-18: cut agents 5–7 (R3 becomes just Household Setup +
+  Meal Planner), never cut R1 Inbound safety or the PV03 endpoint.
+- 12-24 EOD: whatever is unmerged is documented in this file under "Not done"
+  with an evidence-linked reason — no silent spillover.
+
+## Progress log (append-only, one line per merged PR)
+- 2026-12-11 plan authored; S7 #80 in flight (fixing untracked snapshot baselines).

@@ -1,5 +1,10 @@
 # OneTable — 48h Sprint Plan (owner deadline was 2026-11-25 + 10d → 2026-12-05)
 
+> **SUPERSEDED 2026-12-11 by `docs/SPRINT-2W.md`** (owner: wrap up within 2 weeks,
+> deadline 2026-12-24). This file remains the append-only progress log for
+> S1–S6; from S7 onward, log progress in SPRINT-2W.md. Drive loop and rules
+> below still apply verbatim.
+
 Reality: no commits landed 11-25 → 12-03 (lost window, no scheduler existed). This file +
 the `onetable` kanban board + a twice-daily Hermes cron job are the durable plan. Every
 session (this one or the cron's) does the same loop:
