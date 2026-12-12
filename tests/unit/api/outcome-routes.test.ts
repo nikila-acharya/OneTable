@@ -10,6 +10,7 @@ const svc = vi.hoisted(() => ({
   setSlotOutcome: vi.fn(),
   checkoffDay: vi.fn(),
   applyReflowDraft: vi.fn(),
+  applyApproved: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => {
@@ -37,6 +38,14 @@ vi.mock("@/lib/tracking/outcome", async (importOriginal) => {
   };
 });
 
+// R1: the apply route tries the registry path FIRST, so the reflow tests need
+// it to refuse their tool honestly (TeamError apply_not_supported), exactly as
+// it does for a reflow_week row in production.
+vi.mock("@/lib/agents/team", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/team")>();
+  return { ...actual, applyApprovedProposal: svc.applyApproved };
+});
+
 const req = (body: unknown) =>
   new Request("http://t/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -52,6 +61,12 @@ beforeEach(() => {
   svc.setSlotOutcome.mockReset();
   svc.checkoffDay.mockReset();
   svc.applyReflowDraft.mockReset();
+  svc.applyApproved.mockReset();
+  // Default: not a registry tool — the route falls through to the reflow path.
+  svc.applyApproved.mockImplementation(async () => {
+    const { TeamError } = await import("@/lib/agents/team");
+    throw new TeamError("apply_not_supported", "stand-in fall-through");
+  });
 });
 
 describe("POST /api/plans/slots/[slotId]/outcome", () => {
@@ -130,5 +145,26 @@ describe("POST /api/approvals/[id]/apply", () => {
     expect((await call("6f9d2a6b-0e3f-4e1c-9a2b-1c2d3e4f5a6b")).status).toBe(409);
     svc.applyReflowDraft.mockRejectedValueOnce(await outcomeErr("not_found"));
     expect((await call("6f9d2a6b-0e3f-4e1c-9a2b-1c2d3e4f5a6b")).status).toBe(404);
+  });
+
+  it("R1: an approved accept_plan replay passes its result through", async () => {
+    svc.applyApproved.mockResolvedValueOnce({
+      tool: "accept_plan",
+      result: { ok: true, planId: "p-1", actionId: "a-5", status: "accepted" },
+    });
+    const res = await call("6f9d2a6b-0e3f-4e1c-9a2b-1c2d3e4f5a6b");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      tool: "accept_plan",
+      result: { ok: true, planId: "p-1", actionId: "a-5", status: "accepted" },
+    });
+  });
+
+  it("R1: registry TeamErrors map not_found 404, the rest 409", async () => {
+    const { TeamError } = await import("@/lib/agents/team");
+    svc.applyApproved.mockRejectedValueOnce(new TeamError("not_found", "gone"));
+    expect((await call("6f9d2a6b-0e3f-4e1c-9a2b-1c2d3e4f5a6b")).status).toBe(404);
+    svc.applyApproved.mockRejectedValueOnce(new TeamError("not_approved", "pending"));
+    expect((await call("6f9d2a6b-0e3f-4e1c-9a2b-1c2d3e4f5a6b")).status).toBe(409);
   });
 });
