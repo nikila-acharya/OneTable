@@ -71,3 +71,5 @@ verified through CI, never stomped.
 
 ## Progress log (append-only, one line per merged PR)
 - 2026-12-11 plan authored; S7 #80 in flight (fixing untracked snapshot baselines).
+- 2026-12-11 2e1125f S7 DONE (PR #80; snapshot baselines committed then regenerated from the CI Linux runner — Windows pngs exceeded the 1% tolerance; CI 5/5, Deploy verified): /plan e2e snapshots + axe at 390/1280, Ate-out label-in-name fix. Board t_2506f9f8 complete.
+- 2026-12-11 12c98b5 SPRINT-2W plan merged (#81); board chain R1 t_f4762187 / R2 t_f22ee728 READY in parallel, R3–R7 dependency-linked; cron repointed to this file (07:00/17:00, deadline 12-24, self-removes after). Next: R1 + R2.
