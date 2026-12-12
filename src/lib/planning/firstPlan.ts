@@ -27,7 +27,7 @@ import { toAllergens } from "../health/allergen-vocabulary";
 import { MealPlannerAgent, type MemberProfile } from "../../agent/meal-planner";
 import type { Db } from "../db";
 import { loadRecipePool, type ExcludeReason } from "./pool";
-import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
+import { bandsFromSet, loadRuleSet, ruleSetSummary, timeCapsFromSet } from "../rules";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -127,6 +127,7 @@ export async function loadPlanningContext(db: Db, householdId: string, now: Date
       memberId: m.id,
       name: m.name,
       age: ageFromBirthYm(m.birthYm, now),
+      sex: m.sex,
       activity,
       allergies: allergens,
       conditions: health.conditions ?? [],
@@ -210,6 +211,9 @@ export async function generateWeekPlan(
     planDays: 7,
     seed,
     bands: bandsFromSet(ruleSet),
+    // R2: ST-slot-time-cap budgets from the same rule-set version that gets
+    // recorded below — the week cannot drift from the caps it is audited for.
+    timeCaps: timeCapsFromSet(ruleSet),
     ruleSetVersion: ruleSet.version,
   });
 
@@ -234,6 +238,11 @@ export async function generateWeekPlan(
 
   const nameById = new Map(pool.recipes.map((r) => [r.id, r.name]));
 
+  // R2: what the /plan totals bar needs without recomputing members — the
+  // target the DRI calculator produced, the SG03 floor it had to clear, and
+  // whether that floor is still an unreviewed placeholder (Gate B pending).
+  const draftedOpts = agent.getPlanOptions();
+
   return db.transaction(async (tx) => {
     const [row] = await tx
       .insert(planTable)
@@ -248,6 +257,9 @@ export async function generateWeekPlan(
           allergens: [...new Set(profiles.flatMap((p) => p.allergies))],
           diets: [...new Set(members.map((m) => m.dietPattern))],
           poolSize: pool.recipes.length,
+          targetEnergyKcal: draftedOpts?.targetEnergyKcal ?? null,
+          floorKcal: draftedOpts?.floorKcal ?? null,
+          floorsReviewed: draftedOpts?.floorsReviewed ?? true,
         },
       })
       .returning({ id: planTable.id });

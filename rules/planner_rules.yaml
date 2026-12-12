@@ -122,10 +122,14 @@ rules:
     type: hard
     check: prep_minutes + cook_minutes <= slot budget (lunch/dinner 40, breakfast 15)
     params: { cooked_meal_max_minutes: 40, breakfast_max_minutes: 15 }
-    # Declared, not yet enforced (WP-3.7 adds it as the honest marker, exactly
-    # like SG02): the planner carries prep/cook minutes but filters only by
-    # allergens and energy bands. tests/safety pins both facts.
-    enforced: false
+    # R2 (WP-3.2/3.3 closure): enforcement went live. createPlan and the slot
+    # actions (swap alternates, regenerate) now hard-filter candidates by
+    # prep+cook minutes against these params via timeCapsFromSet(); the starter
+    # library gained quick dishes so every band still has candidates
+    # (migration 0009). The suite's tripwire flipped with it: a pool whose
+    # candidates all exceed a cap now REFUSES the week instead of silently
+    # serving a 60-minute school-night lunch.
+    enforced: true
     source:
       name: OneTable PRD 5.1 — family needs (weeknight meals in under 30 minutes, quick breakfasts)
       url: https://github.com/nikila-acharya/OneTable/blob/main/docs/PRD.md

@@ -8,6 +8,7 @@
  * docs/SPRINT-48H.md S2).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FLOOR_BANNER_COPY } from "@/lib/nutrition/floor-copy";
 
 export interface PlanSlotView {
   slotId: string;
@@ -25,6 +26,14 @@ export interface PlanView {
   weekStart: string;
   status: string;
   slots: PlanSlotView[];
+  /** R2: energy totals vs the DRI target + SG03 floor (null on pre-R2 weeks). */
+  totals?: {
+    avgDailyKcal: number;
+    days: Array<{ date: string; kcal: number }>;
+    targetKcal: number | null;
+    floorKcal: number | null;
+    floorsReviewed: boolean;
+  } | null;
 }
 interface Alternate { recipeId: string; title: string; kcal: number; isOwnSource: boolean }
 
@@ -158,6 +167,26 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
       </header>
 
       <p aria-live="polite" role="status" className="ot-plan-msg">{message}</p>
+
+      {plan.totals && (
+        <section className="ot-plan-totals" aria-label="Energy totals">
+          <p className="ot-plan-totals-head">
+            <strong>About {plan.totals.avgDailyKcal.toLocaleString()} kcal/day</strong>
+            {plan.totals.targetKcal !== null && <> · DRI target ~{plan.totals.targetKcal.toLocaleString()} kcal</>}
+            {plan.totals.floorKcal !== null && <> · adult floor {plan.totals.floorKcal.toLocaleString()} kcal</>}
+          </p>
+          <ul className="ot-plan-totals-days">
+            {plan.totals.days.map((d) => (
+              <li key={d.date}>
+                <span>{DAY_FMT.format(new Date(d.date))}</span> <span>{d.kcal.toLocaleString()} kcal</span>
+              </li>
+            ))}
+          </ul>
+          {!plan.totals.floorsReviewed && (
+            <p className="ot-plan-banner" role="note">{FLOOR_BANNER_COPY}</p>
+          )}
+        </section>
+      )}
 
       {days.map(([date, slots]) => (
         <div key={date} className="ot-plan-day">

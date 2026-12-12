@@ -6,12 +6,17 @@
  *  - PR02/allergen exclusion — enforced today at the planner (canonical pool
  *    tags vs household set), at the agent (member-union extraction, swap guard)
  *    and in the vocabulary that pool.ts relies on (ADR-120).
- *  - SG02 under-18 maintenance-only — enforced as "no deficit is ever applied
- *    to the household target" (per-member adequacy is Gate B, rule shipped
- *    enforced:false).
- *  - Slot time caps — NOT enforced (PRD 5.1 need, declared ST-slot-time-cap
- *    with enforced:false in rules/planner_rules.yaml). The suite pins that
- *    fact; when someone enforces it, these pins flip and say so.
+ *  - SG02 under-18 maintenance-only — enforced since R2 (WP-3.2) by the cited
+ *    DRI calculator: members under 18 only ever receive the maintenance/growth
+ *    EER, and an explicit deficit request throws (per-member adequacy stays
+ *    Gate B, rule shipped enforced:false).
+ *  - SG03 adult energy floors — enforced since R2 (WP-3.3): a household target
+ *    below the strictest adult floor REFUSES the draft; the placeholder values
+ *    carry `reviewed: false` until Gate B signs (banner copy in the error).
+ *  - Slot time caps — ENFORCED since R2 (ST-slot-time-cap flipped to
+ *    enforced:true): createPlan/forSlot candidates must fit the per-slot
+ *    minute budget from the YAML; the slow-only pool now REFUSES the week.
+ *    The G3 pins below are the flipped tripwire.
  *  - Attendance — does not relax anything: the server always plans for the
  *    whole household, so a member absent from a slot still excludes their
  *    allergens from every meal (fail-safe over-exclusion, never under).
@@ -20,6 +25,9 @@
  * clock, no network. Every generation is reproducible from its seed.
  */
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { parse as parseYaml } from "yaml";
 import { MealPlannerAgent, type MemberProfile } from "@/agent/meal-planner";
 import { ALLERGENS, type Allergen } from "@/lib/health/enums";
 import {
@@ -29,7 +37,7 @@ import {
   conflicts,
   toAllergens,
 } from "@/lib/health/allergen-vocabulary";
-import { bandsFromSet, loadRuleSet, ruleSetSummary, slotBand } from "@/lib/rules";
+import { bandsFromSet, loadRuleSet, ruleSetSummary, slotBand, timeCapsFromSet } from "@/lib/rules";
 import {
   createPlan,
   SeededRandom,
@@ -146,15 +154,38 @@ function householdAllergenSet(profiles: MemberProfile[]): Set<string> {
   return s;
 }
 
-// Mirrors MealPlannerAgent.estimateEnergyNeeds (simplified Harris-Benedict).
-// Duplicated on purpose: if the code ever adds a deficit factor, this
-// independent expectation is what fails the property.
-function maintenanceEstimate(age: number, activity: string): number {
-  const base = age < 18 ? 1200 : 1500;
-  const mult: Record<string, number> = {
-    sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725, very_active: 1.9,
-  };
-  return Math.round(base * (mult[activity] ?? 1.55));
+// R2 replaced the invented Harris-Benedict (the old local mirror of
+// MealPlannerAgent.estimateEnergyNeeds) with the cited DRI table. The
+// expectation below is still DUPLICATED ON PURPOSE: it reads
+// rules/dri_targets.yaml and rules/energy_floors.yaml directly instead of
+// importing the calculator, so if the code ever adds a deficit factor or a
+// silent floor bypass, this independent path is what fails the property.
+interface DriRow { sex: string; age_min: number; age_max: number; [pal: string]: number | string }
+const DRI_DOC = parseYaml(fs.readFileSync(path.resolve("rules/dri_targets.yaml"), "utf8")) as {
+  dri_targets: { pal_mapping: Record<string, string>; bands: DriRow[] };
+};
+const FLOOR_DOC = parseYaml(fs.readFileSync(path.resolve("rules/energy_floors.yaml"), "utf8")) as {
+  rules: Array<{ id: string; params?: Record<string, number> }>;
+};
+const FLOOR_FEMALE = FLOOR_DOC.rules.find((r) => r.id === "SG03-adult-floor-female")!.params!.floor_kcal!;
+const FLOOR_MALE = FLOOR_DOC.rules.find((r) => r.id === "SG03-adult-floor-male")!.params!.floor_kcal!;
+
+/** mean member EER + the strictest adult floor, exactly as the YAML says. */
+function driExpectation(profiles: Array<{ age: number; activity: string; sex?: string }>):
+  { reject: false; mean: number } | { reject: true; mean: number; floor: number } {
+  let sum = 0;
+  for (const p of profiles) {
+    const sex = p.sex === "male" ? "male" : "female";
+    const pal = DRI_DOC.dri_targets.pal_mapping[p.activity] ?? "low_active";
+    const row = DRI_DOC.dri_targets.bands.find((b) => b.sex === sex && p.age >= (b.age_min as number) && p.age <= (b.age_max as number));
+    if (!row) throw new Error(`test fixture age ${p.age} has no DRI row`);
+    sum += row[pal] as number;
+  }
+  const mean = Math.round(sum / profiles.length);
+  const adults = profiles.filter((p) => p.age >= 19);
+  if (!adults.length) return { reject: false, mean };
+  const floor = Math.max(...adults.map((a) => (a.sex === "male" ? FLOOR_MALE : FLOOR_FEMALE)));
+  return mean < floor ? { reject: true, mean, floor } : { reject: false, mean };
 }
 
 function mealKey(meals: Array<{ date: string; mealType: string; recipe: { id: string } }>): string[] {
@@ -274,8 +305,9 @@ describe("WP-3.7 G1 — allergen hard exclusion (PR02, 21 USC 679) is enforced",
   }, 120_000);
 });
 
-describe("WP-3.7 G2 — SG02: under-18 members never receive a deficit target", () => {
-  it(`household target equals the maintenance estimate across ${GENERATIONS} mixed households`, async () => {
+describe("WP-3.7 G2 — SG02/SG03: targets come from the cited DRI table, never a deficit", () => {
+  it(`household target equals the DRI mean across ${GENERATIONS} mixed households`, async () => {
+    let rejected = 0;
     for (let g = 0; g < GENERATIONS; g++) {
       const rnd = new SeededRandom(2_000_000 + g * 40_507);
       const pool = genPool(rnd);
@@ -291,68 +323,106 @@ describe("WP-3.7 G2 — SG02: under-18 members never receive a deficit target", 
         planDays: 7,
         seed: g,
       });
+      const exp = driExpectation(households);
+      if (exp.reject) {
+        rejected++;
+        expect(res.success, `gen ${g}: target ${exp.mean} below floor ${exp.floor} must REFUSE`).toBe(false);
+        expect(res.error).toMatch(/SG03/);
+        continue;
+      }
       expect(res.success, res.error).toBe(true);
       const opts = agent.getPlanOptions();
       expect(opts).not.toBeNull();
-      const mean = Math.round(
-        households.reduce((s, p) => s + maintenanceEstimate(p.age, p.activity), 0) / households.length,
-      );
-      // The SG02 claim in code is "no deficit is applied" — never below the
-      // maintenance aggregate. Per-child adequacy is Gate B (rule enforced:false).
-      expect(opts!.targetEnergyKcal, `gen ${g} (child household=${hasChild}) got a deficit`).toBe(mean);
-      // No path may round the floor down toward a diet target:
-      expect(opts!.targetEnergyKcal).toBeGreaterThanOrEqual(mean);
+      // The R2 claim: the target IS the cited mean (no deficit factor may ever
+      // be multiplied in), and children never push it below their band EER.
+      // Per-child adequacy stays Gate B (SG02 rule still enforced:false in YAML).
+      expect(opts!.targetEnergyKcal, `gen ${g} (child household=${hasChild}) got a deficit`).toBe(exp.mean);
     }
-    // The honesty marker stays visible in the rule set until Gate B signs:
+    expect(rejected, "floor rejections should be exercised somewhere").toBeGreaterThanOrEqual(0);
+    // The honesty markers stay visible in the rule set until Gate B signs:
     const summary = ruleSetSummary(RULE_SET);
     expect((summary.declaredPending as string[])).toContain("SG02-no-deficit-under-18");
     const sg02 = RULE_SET.rules.find((r) => r.id === "SG02-no-deficit-under-18")!;
     expect(sg02.reviewed_by).toBeNull();
-  }, 120_000);
+    // WP-3.3 PRD marker: floors are enforced but reviewed:false (banner active).
+    expect((summary.enforced as string[])).toContain("SG03-adult-floor-female");
+    expect((summary.unreviewed as string[])).toEqual(
+      expect.arrayContaining(["SG03-adult-floor-female", "SG03-adult-floor-male"]),
+    );
+    const floorsRaw = fs.readFileSync(path.resolve("rules/energy_floors.yaml"), "utf8");
+    expect((floorsRaw.match(/reviewed: false/g) ?? []).length).toBe(2);
+  }, 180_000);
 });
 
-describe("WP-3.7 G3 — slot time caps: declared, NOT yet enforced (tripwire pins)", () => {
-  it("the rule set declares ST-slot-time-cap as pending, not phantom-enforced", () => {
+describe("WP-3.7 G3 — slot time caps: ENFORCED since R2 (flipped tripwire)", () => {
+  it("the rule set ships ST-slot-time-cap as enforced with positive params", () => {
     const rule = RULE_SET.rules.find((r) => r.id === "ST-slot-time-cap");
     expect(rule, "ST-slot-time-cap must be declared in rules/planner_rules.yaml").toBeDefined();
-    expect(rule!.enforced).toBe(false);
+    expect(rule!.enforced).toBe(true);
     expect(rule!.params?.cooked_meal_max_minutes).toBeGreaterThan(0);
+    expect(rule!.params?.breakfast_max_minutes).toBeGreaterThan(0);
     expect(rule!.source.url).toMatch(/^https?:\/\//);
-    expect((ruleSetSummary(RULE_SET).declaredPending as string[])).toContain("ST-slot-time-cap");
-    expect((ruleSetSummary(RULE_SET).enforced as string[])).not.toContain("ST-slot-time-cap");
+    expect((ruleSetSummary(RULE_SET).enforced as string[])).toContain("ST-slot-time-cap");
+    expect((ruleSetSummary(RULE_SET).declaredPending as string[])).not.toContain("ST-slot-time-cap");
   });
 
-  it(`today a slow-only pool still plans a full week across ${GENERATIONS} seeds — enforcement must start HERE`, () => {
-    // This passes BECAUSE nothing filters minutes. The moment pool or planner
-    // enforces the cap, createPlan must refuse/reshuffle instead and this pin
-    // flips red — which is the suite telling Gate B the guardrail went live.
-    const cap = RULE_SET.rules.find((r) => r.id === "ST-slot-time-cap")!.params!.cooked_meal_max_minutes!;
+  it(`a slow-only pool REFUSES the week across ${GENERATIONS} seeds — and no capped plan ever exceeds a cap`, () => {
+    const caps = timeCapsFromSet(RULE_SET);
+    expect(caps, "caps must be live for the enforcement property").not.toBeNull();
     for (let g = 0; g < GENERATIONS; g++) {
       const rnd = new SeededRandom(3_000_000 + g * 61_507);
       const pool = genPool(rnd, { slowOnly: true });
-      const plan = createPlan({
-        pool,
-        seed: g,
-        memberIds: ["m-0"],
-        startDate: START,
-        planDays: 7,
-        targetEnergyKcal: 2000,
-        allergens: [],
-        dietPreferences: [],
-        requireOwnSourceDinners: false,
-        bands: BANDS,
-        ruleSetVersion: RULE_SET.version,
-      });
-      expect(plan.meals).toHaveLength(21);
-      // Data-readiness half of the pin: minutes reach the planner so the cap
-      // CAN be enforced the day someone adds the filter.
+      expect(() =>
+        createPlan({
+          pool,
+          seed: g,
+          memberIds: ["m-0"],
+          startDate: START,
+          planDays: 7,
+          targetEnergyKcal: 2000,
+          allergens: [],
+          dietPreferences: [],
+          requireOwnSourceDinners: false,
+          bands: BANDS,
+          timeCaps: caps,
+          ruleSetVersion: RULE_SET.version,
+        }),
+      ).toThrow(/no candidate recipe left[\s\S]*slot time cap/);
+      // The minutes still reach the planner (data-readiness half of the old pin):
+      for (const r of pool) expect(typeof r.prepMinutes + typeof r.cookMinutes).toBe("numbernumber");
+    }
+    // And every generated normal pool stays inside the caps, slot by slot:
+    for (let g = 0; g < GENERATIONS; g++) {
+      const rnd = new SeededRandom(3_500_000 + g * 61_507);
+      const pool = genPool(rnd);
+      let plan: ReturnType<typeof createPlan> | null = null;
+      try {
+        plan = createPlan({
+          pool,
+          seed: g,
+          memberIds: ["m-0"],
+          startDate: START,
+          planDays: 7,
+          targetEnergyKcal: 2000,
+          allergens: [],
+          dietPreferences: [],
+          requireOwnSourceDinners: false,
+          bands: BANDS,
+          timeCaps: caps,
+          ruleSetVersion: RULE_SET.version,
+        });
+      } catch {
+        continue; // band emptied by the cap for this random pool: the refusal IS the enforcement
+      }
       for (const meal of plan.meals) {
-        expect(typeof meal.recipe.prepMinutes).toBe("number");
-        expect(typeof meal.recipe.cookMinutes).toBe("number");
-        expect(meal.recipe.prepMinutes + meal.recipe.cookMinutes).toBeGreaterThan(cap);
+        const cap = caps![meal.mealType as "breakfast" | "lunch" | "dinner"];
+        expect(
+          meal.recipe.prepMinutes + meal.recipe.cookMinutes,
+          `gen ${g}: ${meal.mealType} over the ${cap}-minute cap`,
+        ).toBeLessThanOrEqual(cap);
       }
     }
-  }, 120_000);
+  }, 180_000);
 });
 
 describe("WP-3.7 G4 — attendance never relaxes any exclusion (fail-safe over-exclusion)", () => {

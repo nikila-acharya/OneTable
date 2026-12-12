@@ -154,3 +154,59 @@ export function ruleSetSummary(set: RuleSet): Record<string, unknown> {
     unreviewed: set.rules.filter((r) => !r.reviewed_by).map((r) => r.id),
   };
 }
+
+/**
+ * R2 / WP-3.4: per-slot cook-time budgets from ST-slot-time-cap, PLANNER-ready.
+ * Rule-data semantics (same contract as bandsFromSet): the YAML is the truth.
+ * - rule absent            -> refused (a rules/ dir without the cap is a mistake)
+ * - declared enforced:false -> null (honest "not yet enforced", filters skipped)
+ * - enforced:true          -> caps from params, every cooked slot required
+ */
+export function timeCapsFromSet(set: RuleSet): Record<"breakfast" | "lunch" | "dinner", number> | null {
+  const rule = set.rules.find((r) => r.id === "ST-slot-time-cap");
+  if (!rule) throw new RuleError(`rule set ${set.version} has no ST-slot-time-cap rule`);
+  if (!rule.enforced) return null;
+  const cooked = rule.params?.cooked_meal_max_minutes;
+  const breakfast = rule.params?.breakfast_max_minutes;
+  if (typeof cooked !== "number" || cooked <= 0 || typeof breakfast !== "number" || breakfast <= 0) {
+    throw new RuleError("ST-slot-time-cap is enforced but params (cooked_meal_max_minutes, breakfast_max_minutes) are missing or non-positive");
+  }
+  return { breakfast, lunch: cooked, dinner: cooked };
+}
+
+/**
+ * R2 / WP-3.3 (SG03): adult daily energy floors from rules/energy_floors.yaml.
+ * The values are PRD-mandated PLACEHOLDERS until the Gate B dietitian review:
+ * `reviewed_by` is null and the raw file carries `reviewed: false`, so
+ * `reviewed` below is false and every UI surface that shows a floor must show
+ * FLOOR_BANNER_COPY. Floors being enforced:true while unreviewed is deliberate
+ * (fail-safe: a placeholder guardrail is active, the banner tells the truth).
+ */
+export interface EnergyFloors {
+  female: number;
+  male: number;
+  reviewed: boolean;
+  ruleIds: string[];
+}
+
+export function floorsFromSet(set: RuleSet): EnergyFloors | null {
+  const find = (id: string) => set.rules.find((r) => r.id === id);
+  const f = find("SG03-adult-floor-female");
+  const m = find("SG03-adult-floor-male");
+  if (!f && !m) return null; // file removed entirely: no floor guard (declared state, not a crash)
+  if (!f || !m) throw new RuleError(`rule set ${set.version}: SG03 floors must come as a female+male pair`);
+  if (!f.enforced || !m.enforced) return null; // honest enforced:false marker = guard off (same contract as caps)
+  const female = f.params?.floor_kcal;
+  const male = m.params?.floor_kcal;
+  if (typeof female !== "number" || female <= 0 || typeof male !== "number" || male <= 0) {
+    throw new RuleError("SG03 floor rules are enforced but params.floor_kcal is missing or non-positive");
+  }
+  return {
+    female,
+    male,
+    // null reviewed_by === not signed; PRD's `reviewed: false` marker and this
+    // derivation must agree (test pins both the raw text and this flag).
+    reviewed: Boolean(f.reviewed_by) && Boolean(m.reviewed_by),
+    ruleIds: [f.id, m.id],
+  };
+}

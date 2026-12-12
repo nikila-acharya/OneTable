@@ -26,10 +26,14 @@ jobs:
       - name: Production build
         run: npm run build
       - name: Update visual baselines
-        run: npm run test:e2e:snapshot:update
+        run: |
+          npm run test:e2e:snapshot:update
+          npx playwright test e2e/plan.spec.ts --update-snapshots
       - name: Upload regenerated snapshots
         uses: actions/upload-artifact@v4
         with:
           name: snapshots-linux
-          path: e2e/onboarding-snapshots.spec.ts-snapshots/
+          path: |
+            e2e/onboarding-snapshots.spec.ts-snapshots/
+            e2e/plan.spec.ts-snapshots/
           if-no-files-found: error

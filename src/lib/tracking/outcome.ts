@@ -28,7 +28,7 @@ import {
   requireSlot,
   type SlotOutcomeValue,
 } from "../planning/actions";
-import { bandsFromSet, loadRuleSet } from "../rules";
+import { bandsFromSet, loadRuleSet, timeCapsFromSet } from "../rules";
 import { loadPlanningContext } from "../planning/firstPlan";
 import { SeededRandom } from "../planner";
 
@@ -181,7 +181,10 @@ async function buildDayReflow(
   const targets = slots.filter((s) => s.date === date && s.id !== skipSlotId && !s.locked && s.outcome === null && s.sharedRecipeId);
   if (!targets.length) return null;
   const ctx = await loadPlanningContext(db, householdId, new Date(weekPlan.weekStart));
-  const bands = bandsFromSet(loadRuleSet());
+  const ruleSet0 = loadRuleSet();
+  const bands = bandsFromSet(ruleSet0);
+  // R2: reflow replacements are new meals for the same slots — same caps.
+  const caps = timeCapsFromSet(ruleSet0);
   const targetIds = new Set(targets.map((s) => s.id));
 
   // Meals that stay put that day constrain the no-repeat rule.
@@ -190,7 +193,7 @@ async function buildDayReflow(
   );
   const proposals: Array<{ slotId: string; date: string; mealType: string; fromRecipeId: string; toRecipeId: string; toTitle: string }> = [];
   for (const s of targets) {
-    const pool = forSlot(ctx.pool.recipes, s.mealType as "breakfast" | "lunch" | "dinner" | "snack", bands);
+    const pool = forSlot(ctx.pool.recipes, s.mealType as "breakfast" | "lunch" | "dinner" | "snack", bands, caps);
     const candidates = pool.filter((r) => r.id !== s.sharedRecipeId && !kept.has(r.id));
     const pickPool = candidates.length ? candidates : pool.filter((r) => r.id !== s.sharedRecipeId);
     if (!pickPool.length) continue;

@@ -59,6 +59,18 @@ export interface PlanOptions {
    * a band that exists only in code is a bug the tests below now pin.
    */
   bands?: Record<"breakfast" | "lunch" | "dinner", { min_inclusive?: number; max_exclusive?: number }>;
+  /**
+   * R2 / ST-slot-time-cap: per-slot prep+cook minute budgets, loaded from
+   * rules/planner_rules.yaml via timeCapsFromSet(). Absent or null = not
+   * enforced (the honest `enforced: false` marker); when present the filter is
+   * HARD — like allergens and bands, a recipe over the cap is never eligible,
+   * and a band emptied by the cap refuses the week with the cap named.
+   */
+  timeCaps?: Record<"breakfast" | "lunch" | "dinner", number> | null;
+  /** R2 (WP-3.3): the SG03 floor this target had to clear, and whether the
+   * floor values are RD-reviewed (false => surfaces show FLOOR_BANNER_COPY). */
+  floorKcal?: number | null;
+  floorsReviewed?: boolean;
   /** Rule set version this plan was produced under, recorded for pass records. */
   ruleSetVersion?: string;
 }
@@ -235,10 +247,16 @@ export function createPlan(options: PlanOptions): MealPlan {
 
   const forSlot = (slot: "breakfast" | "lunch" | "dinner"): Recipe[] => {
     const byEnergy = availableRecipes.filter((r) => ENERGY_BANDS[slot](r.caloriesPerServing));
-    const tagged = byEnergy.filter((r) => (r.mealTypes ?? []).includes(slot));
+    // R2 / ST-slot-time-cap: a HARD filter, applied before the ADR-124 tag
+    // fallback — a 60-minute school-night lunch is never "better than a hole",
+    // it is the reason the budget rule exists. If the cap empties a band, the
+    // refusal below names the cap so the owner sees the real cause.
+    const cap = options.timeCaps?.[slot];
+    const byTime = cap === undefined ? byEnergy : byEnergy.filter((r) => r.prepMinutes + r.cookMinutes <= cap);
+    const tagged = byTime.filter((r) => (r.mealTypes ?? []).includes(slot));
     // Fall back per band, never globally: a pool whose recipes are all tagged
     // for other slots still gets a full week rather than an empty option list.
-    return tagged.length > 0 ? tagged : byEnergy;
+    return tagged.length > 0 ? tagged : byTime;
   };
 
   const breakfastOptions = forSlot("breakfast");
@@ -257,8 +275,11 @@ export function createPlan(options: PlanOptions): MealPlan {
     ["dinner", dinnerOptions.length],
   ].filter(([, n]) => n === 0).map(([n]) => n);
   if (emptyBands.length) {
+    const capNote = options.timeCaps
+      ? emptyBands.map((b) => `${b} ≤${(options.timeCaps as Record<string, number>)[b]}min`).join(", ")
+      : "";
     throw new Error(
-      `createPlan: no candidate recipe left for ${emptyBands.join(", ")} — the pool is too small or too uniform (pool=${options.pool.length}, available after allergens=${availableRecipes.length})`,
+      `createPlan: no candidate recipe left for ${emptyBands.join(", ")}${capNote ? ` (slot time cap: ${capNote})` : ""} — the pool is too small or too uniform (pool=${options.pool.length}, available after allergens=${availableRecipes.length})`,
     );
   }
 
