@@ -3,10 +3,11 @@
  * Tests: agent runtime initialization, budget enforcement, tool registration, delegation limits.
  */
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AgentRuntime,
   LLMClient,
+  llmConfigured,
   type AgentExecutionContext,
   type LLMMessage,
 } from "./runtime";
@@ -503,5 +504,146 @@ describe("WP-4.1 Multi-agent Runtime", () => {
         expect(result.allowed).toBe(i < 4);
       }
     });
+  });
+});
+
+/**
+ * R1 — LLMClient now speaks to real provider APIs. These tests never hit the
+ * network: fetch is a recorder, and the assertions are the things that broke
+ * in the stub era — the system prompt actually reaching the request (OpenAI
+ * style takes it as a message, not a body field), the auth-header shape per
+ * provider, native tool_calls parsing, usage accounting, and the promise that
+ * an error path can never echo the API key it was rejected for.
+ */
+describe("WP-4.1 LLMClient provider calls", () => {
+  const ENV_KEYS = ["LLM_API_KEY", "LLM_PROVIDER", "AGENT_MODEL_DEFAULT", "AGENT_LLM_MODEL"] as const;
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {};
+    for (const k of ENV_KEYS) saved[k] = process.env[k];
+  });
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    vi.unstubAllGlobals();
+  });
+
+  interface Call {
+    url: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  }
+  const recorder = (respond: () => unknown) => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => respond() } as unknown as Response;
+      }),
+    );
+    return calls;
+  };
+
+  it("llmConfigured() demands real content, not whitespace", () => {
+    process.env.LLM_API_KEY = "   ";
+    expect(llmConfigured()).toBe(false);
+    process.env.LLM_API_KEY = "sk-test-123";
+    expect(llmConfigured()).toBe(true);
+  });
+
+  it("with no key, nothing is attempted and the error names only the config gap", async () => {
+    delete process.env.LLM_API_KEY;
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    const client = new LLMClient({ provider: "openrouter", model: "m" });
+    await expect(client.callWithTools("s", "u", [])).rejects.toThrow(/LLM_API_KEY not configured/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("openrouter: Bearer auth, system as the first message, text + usage parsed", async () => {
+    process.env.LLM_API_KEY = "sk-or-v1-testvalue";
+    const calls = recorder(() => ({
+      choices: [{ message: { content: "Planned.", tool_calls: [] } }],
+      usage: { prompt_tokens: 11, completion_tokens: 5 },
+    }));
+    const client = new LLMClient({ provider: "openrouter", model: "anthropic/claude-3.5-sonnet-20241022" });
+    const out = await client.callWithTools("You are the Coordinator.", "plan meals", []);
+    expect(calls[0]!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(calls[0]!.headers.Authorization).toBe("Bearer sk-or-v1-testvalue");
+    const msgs = calls[0]!.body.messages as Array<{ role: string; content: string }>;
+    expect(msgs[0]).toEqual({ role: "system", content: "You are the Coordinator." });
+    expect(msgs[1]).toEqual({ role: "user", content: "plan meals" });
+    expect(out).toMatchObject({ text: "Planned.", inputTokens: 11, outputTokens: 5, toolCalls: [] });
+    // history now really grows (the stub never produced an assistant turn)
+    expect(client.getHistory().map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("openrouter: native tool_calls with JSON-string arguments parse into typed calls", async () => {
+    process.env.LLM_API_KEY = "sk-x";
+    recorder(() => ({
+      choices: [
+        {
+          message: {
+            content: null,
+            tool_calls: [
+              { function: { name: "draft_plan", arguments: '{"plan_days":7}' } },
+              { function: { name: "junk", arguments: "{not json" } },
+            ],
+          },
+        },
+      ],
+      usage: {},
+    }));
+    const client = new LLMClient({ provider: "openrouter", model: "m" });
+    const out = await client.callWithTools("s", "u", []);
+    expect(out.text).toBe("");
+    expect(out.toolCalls).toEqual([
+      { toolName: "draft_plan", arguments: { plan_days: 7 } },
+      { toolName: "junk", arguments: {} },
+    ]);
+  });
+
+  it("anthropic: x-api-key + version headers, top-level system, content blocks + tool_use parsed", async () => {
+    process.env.LLM_API_KEY = "sk-ant-testvalue";
+    const calls = recorder(() => ({
+      content: [
+        { type: "text", text: "Working on it." },
+        { type: "tool_use", name: "get_plan", input: { household_id: "hh" } },
+      ],
+      usage: { input_tokens: 40, output_tokens: 9 },
+    }));
+    const client = new LLMClient({ provider: "anthropic", model: "claude-x" });
+    const out = await client.callWithTools("SYSTEM", "hello", []);
+    expect(calls[0]!.url).toBe("https://api.anthropic.com/v1/messages");
+    expect(calls[0]!.headers["x-api-key"]).toBe("sk-ant-testvalue");
+    expect(calls[0]!.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(calls[0]!.body.system).toBe("SYSTEM");
+    expect(out.text).toBe("Working on it.");
+    expect(out.toolCalls).toEqual([{ toolName: "get_plan", arguments: { household_id: "hh" } }]);
+    expect(out.inputTokens).toBe(40);
+    expect(out.outputTokens).toBe(9);
+  });
+
+  it("a rejected request surfaces provider+status and never the key", async () => {
+    process.env.LLM_API_KEY = "sk-secret-donotlog";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, json: async () => ({}) }) as unknown as Response));
+    const client = new LLMClient({ provider: "openrouter", model: "m" });
+    const err = await client.callWithTools("s", "u", []).catch((e: unknown) => e as Error);
+    expect((err as Error).message).toContain("401");
+    expect((err as Error).message).not.toContain("sk-secret-donotlog");
+  });
+
+  it("PRD §10.4 precedence holds in the client default too: AGENT_MODEL_DEFAULT beats the legacy spelling", async () => {
+    process.env.LLM_API_KEY = "sk-x";
+    process.env.AGENT_MODEL_DEFAULT = "brand/new-model";
+    process.env.AGENT_LLM_MODEL = "legacy/model";
+    const calls = recorder(() => ({ choices: [{ message: { content: "ok" } }], usage: {} }));
+    const client = new LLMClient({ provider: "openrouter" });
+    await client.callWithTools("s", "u", []);
+    expect(calls[0]!.body.model).toBe("brand/new-model");
   });
 });

@@ -5,6 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Coordinator } from "./coordinator";
+import type { SpecialistTask } from "./coordinator";
 import type { GuardianCheckResult } from "./safety-guardian";
 import type { GuardianDecisionRecord } from "./safety-rules";
 import { AgentRuntime } from "./runtime";
@@ -159,15 +160,36 @@ describe("WP-4.3 Coordinator Agent", () => {
   // ============ Result Merging ============
   describe("Result merging (one-card rule)", () => {
     it("creates single approval card from multiple delegations", async () => {
-      const response = await coordinator.handleUserRequest(
+      // One card is a MERGE of the two specialists' real proposals, not a
+      // guaranteed string: pre-R1 this asserted a fabricated "Plan and grocery
+      // list" card that appeared even when no tool ever proposed anything.
+      const delegate = vi.fn(async (task: SpecialistTask) => ({
+        success: true,
+        agentRole: task.agent,
+        taskSummary: task.description,
+        output: {
+          summary: `Proposed ${task.agent}`,
+          approvals: [
+            {
+              tool: task.agent === "planner" ? "accept_plan" : "send_to_instacart",
+              approvalId: `ap-${task.agent}`,
+              summary: `approve ${task.agent}`,
+              input: {},
+            },
+          ],
+        },
+        toolsCalled: 1,
+        tokensUsed: 0,
+      }));
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, delegate);
+
+      const response = await wired.handleUserRequest(
         "Plan meals and draft groceries for next week",
       );
 
-      // Should have max one approval card
       expect(response.approvalCard).toBeDefined();
-      if (response.approvalCard) {
-        expect(response.approvalCard.summary).toContain("Plan and grocery list");
-      }
+      expect(response.approvalCard!.approvals).toHaveLength(2);
+      expect(response.approvalCard!.tool).toBe("propose:accept_plan+send_to_instacart");
     });
 
     it("merges specialist messages into one response", async () => {
@@ -329,20 +351,54 @@ describe("WP-4.3 Coordinator Agent", () => {
 
   // ============ Scheduled Weekly Cycle (AG02) ============
   describe("Scheduled weekly cycle", () => {
-    it("runs weekly schedule: Reviewer → Planner → Grocery", async () => {
+    it("an unwired cycle reports honestly which steps did not run", async () => {
+      // Pre-R1 this pinned a mock that always "succeeded"; with the mock gone,
+      // the honest shape IS the assertion: partial-failure wording + no card.
       const response = await coordinator.runWeeklySchedule();
 
-      expect(response.success).toBeDefined();
-      expect(response.message).toContain("ready");
+      expect(response.message).toContain("not everything succeeded");
+      expect(response.message).toContain("specialist_not_wired");
+      expect(response.approvalCard).toBeUndefined();
+      expect(response.delegationsSummary!.tasksCompleted).toBe(0);
+    });
+
+    it("a fully successful cycle reads as ready for review", async () => {
+      const delegate = vi.fn(async (task: SpecialistTask) => ({
+        success: true,
+        agentRole: task.agent,
+        taskSummary: task.description,
+        output: { summary: "done" },
+        toolsCalled: 1,
+        tokensUsed: 0,
+      }));
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, delegate);
+      const response = await wired.runWeeklySchedule();
+
+      expect(response.message).toContain("ready for review");
     });
 
     it("creates approval card for weekly plan", async () => {
-      const response = await coordinator.runWeeklySchedule();
+      // Only a cycle whose steps produced REAL proposals earns a card — the
+      // pre-R1 version asserted the mock's unconditional card, which was the
+      // very fabrication R1 removes.
+      const delegate = vi.fn(async (task: SpecialistTask) => ({
+        success: true,
+        agentRole: task.agent,
+        taskSummary: task.description,
+        output: {
+          summary: "proposed",
+          approvals: [
+            { tool: "accept_plan", approvalId: "ap-1", summary: "approve the drafted plan", input: { planId: "p-1" } },
+          ],
+        },
+        toolsCalled: 1,
+        tokensUsed: 0,
+      }));
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, delegate);
+      const response = await wired.runWeeklySchedule();
 
       expect(response.approvalCard).toBeDefined();
-      if (response.approvalCard) {
-        expect(response.approvalCard.summary).toContain("plan");
-      }
+      expect(response.approvalCard!.summary).toContain("approve the drafted plan");
     });
 
     it("involves reviewer, planner, and grocery", async () => {
@@ -508,6 +564,71 @@ describe("WP-4.3 Coordinator Agent", () => {
         expect(entry.task).toBeDefined();
         expect(entry.result).toBeDefined();
       }
+    });
+  });
+
+  // ============ R1: dispatcher seam, members, records ============
+  describe("R1 runtime wiring", () => {
+    const roster = [
+      { memberId: "m1", name: "Ana", birthYear: 1990 },
+      { memberId: "m2", name: "Leo", birthYear: 2015 },
+    ];
+
+    it("never claims fabricated work when no dispatcher is wired", async () => {
+      const response = await coordinator.handleUserRequest("Plan meals for next week");
+      expect(response.success).toBe(false);
+      expect(response.message).toContain("specialist_not_wired");
+      expect(response.message).not.toContain("I've drafted");
+      expect(response.message).not.toContain("Ready to review");
+    });
+
+    it("forwards the real household roster to BOTH guardian checks", async () => {
+      await coordinator.handleUserRequest("Plan meals for next week", roster);
+      expect(mockGuardian.checkInputMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        "Plan meals for next week",
+        roster,
+      );
+      expect(mockGuardian.checkOutputMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        roster,
+      );
+    });
+
+    it("surfaces every verdict as guardianRecords in check order", async () => {
+      const response = await coordinator.handleUserRequest("Plan meals", roster);
+      const types = (response.guardianRecords ?? []).map((r) => r.checkType);
+      expect(types).toEqual(["input", "output"]);
+    });
+
+    it("a crashing dispatcher degrades to an honest failure, not a crash or a lie", async () => {
+      const boom = vi.fn(async () => {
+        throw new Error("service exploded");
+      });
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, boom);
+      const response = await wired.handleUserRequest("Plan meals for next week");
+      expect(response.success).toBe(false);
+      expect(response.message).toContain("service exploded");
+    });
+
+    it("an executed A-level result contributes its card to the merged reply", async () => {
+      const ok = vi.fn(async (task: SpecialistTask) => ({
+        success: true,
+        agentRole: task.agent,
+        taskSummary: task.description,
+        output:
+          task.agent === "planner"
+            ? { summary: "21 slots drafted", card: { type: "plan_diff" as const, title: "Week", content: { planId: "p1" } } }
+            : { summary: "30 items merged", card: { type: "summary" as const, title: "Groceries", content: { items: 30 } } },
+        toolsCalled: 1,
+        tokensUsed: 0,
+      }));
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, ok);
+      const response = await wired.handleUserRequest("Plan meals and draft groceries");
+      expect(response.cards).toHaveLength(2);
+      expect(response.success).toBe(true);
+      expect(response.message).toContain("21 slots drafted");
     });
   });
 });

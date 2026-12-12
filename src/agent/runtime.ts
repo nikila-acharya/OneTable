@@ -141,6 +141,37 @@ export function resolveProvider(envValue?: string): LLMProviderConfig["provider"
 }
 
 /**
+ * Whether an LLM key is configured. Read at call time (never module load) so
+ * tests and rotation can vary it. When false, LLM advisory checks are skipped —
+ * the deterministic guards remain unconditional (PRD 7.3 "deterministic first").
+ */
+export function llmConfigured(): boolean {
+  return Boolean(process.env.LLM_API_KEY?.trim());
+}
+
+/** Per-provider endpoint + auth header shapes. One source, tested by name. */
+const PROVIDER_REQUESTS: Record<
+  LLMProviderConfig["provider"],
+  { url: string; auth: (key: string) => Record<string, string> }
+> = {
+  openrouter: {
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    auth: (key) => ({ Authorization: `Bearer ${key}` }),
+  },
+  openai: {
+    url: "https://api.openai.com/v1/chat/completions",
+    auth: (key) => ({ Authorization: `Bearer ${key}` }),
+  },
+  anthropic: {
+    url: "https://api.anthropic.com/v1/messages",
+    auth: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
+  },
+};
+
+/** Wall-clock cap for a provider call. Serverless routes must not hang on it. */
+const LLM_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
  * Native tool call from LLM (structured, not tool_use wrapper).
  */
 export interface LLMToolCall {
@@ -167,7 +198,9 @@ export class LLMClient {
   constructor(config?: Partial<LLMProviderConfig>) {
     this.provider = {
       provider: llmProvider(),
-      model: process.env.AGENT_LLM_MODEL ?? process.env.AGENT_MODEL_DEFAULT ?? DEFAULT_AGENT_MODEL,
+      // PRD §10.4 name first; the legacy spelling only as a fallback (same
+      // precedence rule as agentModel()/llmProvider() above).
+      model: process.env.AGENT_MODEL_DEFAULT ?? process.env.AGENT_LLM_MODEL ?? DEFAULT_AGENT_MODEL,
       temperature: 0.7,
       maxTokens: 2000,
       ...config,
@@ -240,50 +273,70 @@ export class LLMClient {
   }
 
   /**
-   * Build provider-specific request format.
+   * Build the provider-specific HTTP request (URL, headers, JSON body).
+   *
+   * Message shape differs by family: OpenAI/OpenRouter take the system prompt
+   * as the first message in the array; Anthropic takes it as a top-level
+   * `system` field. Sending `system` at the top level to OpenAI silently
+   * dropped the persona entirely (the key-less stub hid this until real calls).
    */
   private buildRequest(
     systemPrompt: string,
     tools: AgentToolDefinition[],
-  ): unknown {
+  ): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+    const endpoint = PROVIDER_REQUESTS[this.provider.provider];
+    const apiKey = process.env.LLM_API_KEY?.trim();
+    if (!apiKey) {
+      throw new Error("LLM_API_KEY not configured");
+    }
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...endpoint.auth(apiKey),
+    };
+    const messages = this.conversationHistory.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
     switch (this.provider.provider) {
       case "openrouter":
       case "openai":
         return {
-          model: this.provider.model,
-          system: systemPrompt,
-          messages: this.conversationHistory.map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-          tools: tools.map((t) => ({
-            type: "function",
-            function: {
-              name: t.name,
-              description: t.description,
-              parameters: t.schema,
-            },
-          })),
-          tool_choice: "auto",
-          temperature: this.provider.temperature,
-          max_tokens: this.provider.maxTokens,
+          url: endpoint.url,
+          headers,
+          body: {
+            model: this.provider.model,
+            messages: [{ role: "system", content: systemPrompt }, ...messages],
+            tools: tools.map((t) => ({
+              type: "function",
+              function: {
+                name: t.name,
+                description: t.description,
+                parameters: t.schema,
+              },
+            })),
+            tool_choice: "auto",
+            temperature: this.provider.temperature,
+            max_tokens: this.provider.maxTokens,
+          },
         };
 
       case "anthropic":
         return {
-          model: this.provider.model,
-          system: systemPrompt,
-          messages: this.conversationHistory.map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-          tools: tools.map((t) => ({
-            name: t.name,
-            description: t.description,
-            input_schema: t.schema,
-          })),
-          temperature: this.provider.temperature,
-          max_tokens: this.provider.maxTokens,
+          url: endpoint.url,
+          headers,
+          body: {
+            model: this.provider.model,
+            system: systemPrompt,
+            messages,
+            tools: tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              input_schema: t.schema,
+            })),
+            temperature: this.provider.temperature,
+            max_tokens: this.provider.maxTokens,
+          },
         };
 
       default:
@@ -292,47 +345,100 @@ export class LLMClient {
   }
 
   /**
-   * Call the appropriate provider API.
+   * Call the configured provider over HTTPS. Errors carry the provider name
+   * and status only — never the key, the request body or the response body,
+   * so an exception cannot smuggle a secret into a log or a user-visible
+   * message (the chat route surfaces error text verbatim).
    */
-  private async callProvider(request: unknown): Promise<unknown> {
-    // This is a stub — real implementation calls the provider's API
-    // In production, use openai, @anthropic-sdk, or fetch for openrouter
-    const apiKey = process.env.LLM_API_KEY;
-    if (!apiKey) {
-      throw new Error("LLM_API_KEY not configured");
+  private async callProvider(request: {
+    url: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  }): Promise<unknown> {
+    const res = await fetch(request.url, {
+      method: "POST",
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal: AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      throw new Error(`${this.provider.provider} request failed with HTTP ${res.status}`);
     }
-
-    // Stub response for now
-    return {
-      choices: [
-        {
-          message: {
-            content: "Agent response",
-            tool_calls: [],
-          },
-          finish_reason: "end_turn",
-        },
-      ],
-      usage: {
-        prompt_tokens: 100,
-        completion_tokens: 50,
-      },
-    };
+    return (await res.json()) as unknown;
   }
 
   /**
-   * Parse provider-specific response into unified format.
+   * Parse provider-specific response into the unified format.
+   * openrouter/openai: choices[0].message.content + tool_calls[].function.
+   * anthropic: content[] blocks (text | tool_use) + usage.input_tokens.
+   * Unknown shapes parse defensively (empty text, no calls) — the callers
+   * treat an empty reply as "nothing said", never as a crash.
    */
   private parseResponse(response: unknown): {
     text: string;
     toolCalls: LLMToolCall[];
     tokens: { input: number; output: number };
   } {
-    // Stub parser — real implementation handles provider-specific formats
+    const json = (response ?? {}) as Record<string, unknown>;
+    const usage = (json.usage ?? {}) as Record<string, unknown>;
+    const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+    if (Array.isArray(json.content)) {
+      // Anthropic Messages API
+      const blocks = json.content as Array<Record<string, unknown>>;
+      const text = blocks
+        .filter((b) => b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text as string)
+        .join("\n");
+      const toolCalls: LLMToolCall[] = blocks
+        .filter((b) => b.type === "tool_use" && typeof b.name === "string")
+        .map((b) => ({
+          toolName: b.name as string,
+          arguments:
+            b.input && typeof b.input === "object"
+              ? (b.input as Record<string, unknown>)
+              : {},
+        }));
+      return {
+        text,
+        toolCalls,
+        tokens: { input: num(usage.input_tokens), output: num(usage.output_tokens) },
+      };
+    }
+
+    // OpenAI / OpenRouter chat completions
+    const choices = Array.isArray(json.choices) ? json.choices : [];
+    const message = (choices[0] as Record<string, unknown> | undefined)?.message as
+      | Record<string, unknown>
+      | undefined;
+    const rawCalls = Array.isArray(message?.tool_calls) ? (message!.tool_calls as unknown[]) : [];
+    const toolCalls: LLMToolCall[] = rawCalls
+      .map((c) => {
+        const fn = (c as Record<string, unknown>)?.function as Record<string, unknown> | undefined;
+        if (!fn || typeof fn.name !== "string") return null;
+        let args: Record<string, unknown> = {};
+        if (typeof fn.arguments === "string" && fn.arguments.length > 0) {
+          try {
+            const parsed = JSON.parse(fn.arguments) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              args = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Malformed tool arguments must not crash the turn: the model
+            // called something unusable; the registry would reject it anyway.
+            args = {};
+          }
+        } else if (fn.arguments && typeof fn.arguments === "object") {
+          args = fn.arguments as Record<string, unknown>;
+        }
+        return { toolName: fn.name, arguments: args };
+      })
+      .filter((c): c is LLMToolCall => c !== null);
+
     return {
-      text: "Parsed response",
-      toolCalls: [],
-      tokens: { input: 100, output: 50 },
+      text: typeof message?.content === "string" ? message.content : "",
+      toolCalls,
+      tokens: { input: num(usage.prompt_tokens), output: num(usage.completion_tokens) },
     };
   }
 }
