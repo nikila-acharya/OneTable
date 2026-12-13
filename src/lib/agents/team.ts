@@ -48,6 +48,10 @@ import { DEFAULT_PARSER_MODEL } from "../recipes/llm-parser";
 import { reviewerToolImplementations } from "./reviewer-tools";
 import { analyzeLastCompletedWeek } from "./review";
 import { hasEquivalentMemory } from "./memory";
+import { registerMemberTools } from "../members/tools";
+import { scoutSearchToolImplementations, extractRecipeQuery } from "./scout-search";
+import { runSetupTurn } from "./setup-agent";
+import { currentWeekPlanView } from "../planning/actions";
 
 /** The action_log tool_level column is the R/A/P/X enum; 'Team' and 'unknown'
  *  only ever appear on DENIED attempts (delegate is structural, X is banned) —
@@ -296,6 +300,34 @@ export function acceptPlanTool(db: Db, _now: () => Date): ToolImplementation {
   };
 }
 
+/** get_plan (R, planner): read-only view of the household's current week —
+ *  the same service the Plan tab renders, so chat and UI cannot diverge. */
+export function getPlanTool(db: Db, _now: () => Date): ToolImplementation {
+  return {
+    name: "get_plan",
+    level: "R",
+    jsonSchema: EMPTY_INPUT,
+    async handler(_input, call) {
+      const view = await currentWeekPlanView(db, call.householdId);
+      if (!view) return { result: { ok: true, plan: null } };
+      return {
+        result: {
+          ok: true,
+          planId: view.planId,
+          weekStart: view.weekStart,
+          status: view.status,
+          slots: view.slots.length,
+          preview: view.slots.slice(0, 6).map((s) => ({
+            date: s.date,
+            mealType: s.mealType,
+            title: s.title,
+          })),
+        },
+      };
+    },
+  };
+}
+
 /** Build the household's registry with the tools the live services back today.
  *  R3 adds the specialist agents (setup/reviewer/etc.) on top of this seam. */
 export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): ToolRegistry {
@@ -306,8 +338,17 @@ export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): T
   });
   registry.register("planner", draftPlanTool(db, now));
   registry.register("planner", acceptPlanTool(db, now));
+  registry.register("planner", getPlanTool(db, now));
   registry.register("grocery", draftGroceryTool(db, now));
   registry.register("scout", importRecipeTool(db, now));
+  // R3 slice B (WP-4.7): the scout's read side — the box answer to
+  // "find something with okra", household rows plus the shared library.
+  for (const tool of scoutSearchToolImplementations(db)) registry.register("scout", tool);
+  // R3 slice B (WP-4.5): the setup agent's member tools from WP-1.2/1.3
+  // (create_or_update_member, set_attendance, get_member_summary). The M1
+  // implementations were built against this registry; wiring them here is
+  // what makes the P-level two-phase review-card flow real in chat.
+  registerMemberTools(registry, db, now);
   // R3 / WP-4.8: the Weekly Reviewer's four roster tools (get_memory,
   // list_outcomes, write_memory, update_scoring_weights). The registry rejects
   // any level the manifest does not fix for that name, so this is the whole
@@ -376,6 +417,28 @@ function executedSummary(tool: string, r: Record<string, unknown>): { summary: s
           : "Recipe imported into your box.",
     };
   }
+  if (tool === "list_recipes") {
+    const recipes = Array.isArray(r.recipes) ? (r.recipes as Record<string, unknown>[]) : [];
+    if (recipes.length === 0) {
+      return { summary: `Nothing in your box matches "${String(r.query ?? "")}" — paste a recipe link and I'll import it.` };
+    }
+    const titles = recipes.slice(0, 5).map((x) => String(x.title));
+    const more = recipes.length > 5 ? ` and ${recipes.length - 5} more` : "";
+    return { summary: `In your box: ${titles.join(", ")}${more}.` };
+  }
+  if (tool === "get_plan") {
+    if (r.plan === null || r.planId === undefined) {
+      return { summary: "Nothing is planned yet — say \"plan meals\" and I'll draft the week." };
+    }
+    const preview = Array.isArray(r.preview) ? (r.preview as Record<string, unknown>[]) : [];
+    const lines = preview
+      .slice(0, 3)
+      .map((s) => `${String(s.date)} ${String(s.mealType)}: ${String(s.title || "empty slot")}`)
+      .join("; ");
+    return {
+      summary: `Week of ${String(r.weekStart)} (${String(r.status)}): ${String(r.slots)} meals. Up next — ${lines}. Full grid on the Plan tab.`,
+    };
+  }
   return { summary: `${tool} completed.` };
 }
 
@@ -439,12 +502,20 @@ export class TeamError extends Error {
   }
 }
 
+/** Registry P tools the Inbox "Apply" replays directly, with the agent whose
+ *  registration owns each. Anything not here has its own service flow. */
+const APPLY_TOOL_AGENT: Record<string, AgentId> = {
+  accept_plan: "planner",
+  create_or_update_member: "setup",
+  set_attendance: "setup",
+};
+
 /**
  * Execute an ALREADY-APPROVED registry proposal by replaying it through the
  * ToolRegistry with its approvalId: handleP re-checks household match, status,
  * expiry and the exact payload hash before the handler runs (PRD 7.2 "two-phase
  * P"). Reflow drafts are NOT here — they keep their dedicated service path.
- * Only the tools whose apply flow this card can carry are handled; anything
+ * Only the tools listed in APPLY_TOOL_AGENT can ride this card flow; anything
  * else is an explicit apply_not_supported, never a silent no-op.
  */
 export async function applyApprovedProposal(
@@ -458,7 +529,8 @@ export async function applyApprovedProposal(
     .from(approvalTable)
     .where(and(eq(approvalTable.id, approvalId), eq(approvalTable.householdId, householdId)));
   if (!row) throw new TeamError("not_found", "no proposal with that id for this household");
-  if (row.tool !== "accept_plan") {
+  const agent = APPLY_TOOL_AGENT[row.tool];
+  if (!agent) {
     throw new TeamError("apply_not_supported", `approvals for ${row.tool} are applied by their own flow`);
   }
   if (row.status !== "approved") {
@@ -468,12 +540,13 @@ export async function applyApprovedProposal(
     throw new TeamError("no_run", "this proposal has no agent run to record its action under");
   }
 
-  const planId = typeof row.proposalJson.planId === "string" ? row.proposalJson.planId : "";
   const registry = buildTeamRegistry(db, now);
+  // Replaying the STORED payload (plus the approvalId) is what re-hashes to the
+  // bound proposal_hash — re-deriving it from a UI body would defeat the check.
   const outcome = await registry.call(
-    "planner",
-    "accept_plan",
-    { planId, approvalId },
+    agent,
+    row.tool,
+    { ...(row.proposalJson as Record<string, unknown>), approvalId },
     { runId: row.runId, householdId },
   );
   if (!outcome.ok) throw new TeamError(outcome.error, `the registry refused the replay (${outcome.error})`);
@@ -507,24 +580,61 @@ export function createTeamDelegate(
     switch (task.agent) {
       case "planner": {
         const wantsAccept = /\b(accept|approve|lock in|confirm)\b/i.test(task.description);
-        if (!wantsAccept) {
-          return toDelegationResult(task, "draft_plan", await registry.call("planner", "draft_plan", {}, call));
+        if (wantsAccept) {
+          const planId = await currentDraftPlanId(db, ctx.householdId);
+          if (!planId) return refused(task, "no_draft_plan");
+          return toDelegationResult(
+            { ...task, inputs: { planId } },
+            "accept_plan",
+            await registry.call("planner", "accept_plan", { planId }, call),
+          );
         }
-        const planId = await currentDraftPlanId(db, ctx.householdId);
-        if (!planId) return refused(task, "no_draft_plan");
-        return toDelegationResult(
-          { ...task, inputs: { planId } },
-          "accept_plan",
-          await registry.call("planner", "accept_plan", { planId }, call),
-        );
+        // R3 slice B: a read question gets the READ tool, not a fresh draft.
+        // Before this, "what's for dinner tomorrow" routed to planner and ran
+        // draft_plan — silently creating a week nobody asked to create.
+        if (/\b(what'?s|whats|schedule|tonight|today|tomorrow|this week|the plan|plan so far)\b/i.test(task.description) &&
+            !/\b(draft|regenerate|re-plan|replan)\b/i.test(task.description)) {
+          return toDelegationResult(task, "get_plan", await registry.call("planner", "get_plan", {}, call));
+        }
+        // Swap/reflow have real UI flows (Plan tab buttons + the S6 reflow
+        // approval path). Until their registry handlers land in slice C, the
+        // honest answer is the steering, never a full re-draft pretending.
+        if (/\b(swap|reflow)\b/i.test(task.description)) {
+          return refused(task, "swap_and_reflow_run_from_the_plan_tab");
+        }
+        return toDelegationResult(task, "draft_plan", await registry.call("planner", "draft_plan", {}, call));
       }
       case "grocery":
         return toDelegationResult(task, "draft_grocery_list", await registry.call("grocery", "draft_grocery_list", {}, call));
       case "scout": {
         const url = extractUrl(task.description);
-        if (!url) return refused(task, "no_url_in_message");
-        return toDelegationResult(task, "import_recipe_url", await registry.call("scout", "import_recipe_url", { url }, call));
+        if (url) {
+          return toDelegationResult(task, "import_recipe_url", await registry.call("scout", "import_recipe_url", { url }, call));
+        }
+        // No link: the scout answers from the box (R tools only, no write).
+        const q = extractRecipeQuery(task.description);
+        if (!q) {
+          return {
+            success: true,
+            agentRole: task.agent,
+            taskSummary: task.description,
+            output: { summary: "What should I look for — a word (\"something with okra\") or a link to import?" },
+            toolsCalled: 0,
+            tokensUsed: 0,
+          };
+        }
+        return toDelegationResult(task, "list_recipes", await registry.call("scout", "list_recipes", { q }, call));
       }
+      case "setup":
+        // WP-4.5 conversational collection + P review cards; every write goes
+        // through create_or_update_member on the registry (see setup-agent.ts).
+        return runSetupTurn({
+          db,
+          registry,
+          ctx: { householdId: ctx.householdId, runId: ctx.runId },
+          now,
+          message: task.description,
+        });
       case "reviewer": {
         const run = await runWeeklyReview(db, registry, {
           householdId: ctx.householdId,
@@ -556,8 +666,8 @@ export function createTeamDelegate(
           tokensUsed: 0,
         };
       }
-      // setup has no specialist agent on the runtime until the next R3 slice;
-      // refusing is the honest answer (never a mock).
+      // activity (agent 6) lands with its tips table in R5's scope; refusing
+      // is the honest answer (never a mock).
       default:
         return refused(task, "specialist_not_wired");
     }

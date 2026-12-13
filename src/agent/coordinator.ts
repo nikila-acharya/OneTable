@@ -292,7 +292,10 @@ export class Coordinator {
       type: "setup_household",
       specialists: ["setup"],
       priority: "high",
-      test: /\b(allerg\w*|member|members|kid|kids|child|children|son|daughter|household|onboard\w*|set\s*up|gluten|vegan|vegetarian|diabet\w*|kidney|hypertension|cholesterol|celiac|pregnan\w*)\b/i,
+      // R3 slice B: profile facts arrive in chat — additions ("add Sam",
+      // "my son Alex"), births/ages, diets, and taste verbs ("hates okra").
+      test:
+        /\b(allerg\w*|member|members|kid|kids|child|children|son|daughter|household|onboard\w*|set\s*up|gluten|vegan|vegetarian|diabet\w*|kidney|hypertension|cholesterol|celiac|pregnan\w*|born|age|aged|hates?|loves?|dislikes?|picky)\b|years?\s+old|\badd\s+(?:a\s+|the\s+|new\s+)?(?:member|person|someone|somebody|kid|child|son|daughter|teen|baby|wife|husband|["'][A-Za-z]|[A-Z][a-z]{1,29}\b)/i,
     },
     {
       type: "import_recipes",
@@ -327,7 +330,20 @@ export class Coordinator {
   ];
 
   private async classifyIntent(message: string): Promise<UserIntent> {
-    const matched = Coordinator.INTENT_RULES.filter((rule) => rule.test.test(message));
+    let matched = Coordinator.INTENT_RULES.filter((rule) => rule.test.test(message));
+
+    // A question in READ form ("what's for dinner tomorrow?") must not union
+    // in the write specialists (planner+grocery of plan_meals drafted a whole
+    // week for a lookup). Imperative verbs keep the write union — but "the
+    // plan" / "our plan" are nouns and must not read as the verb "plan".
+    const nounPlans = message.replace(/\b(?:the|our|my|a|an|no|this|next|current|whole)\s+(?:plan|plans|planning)\b/gi, " ");
+    const imperative = /\b(plan|plans|planning|draft|make|create|cook|order|buy|shop|import|add|set|lock)\b/i.test(nounPlans);
+    const isReadQuestion =
+      /\b(what'?s|whats|what are|what is|which|when is|schedule|tonight|tomorrow|today)\b/i.test(message) && !imperative;
+    if (isReadQuestion) {
+      const reads = matched.filter((rule) => rule.type === "check_schedule" || rule.type === "ask_tips");
+      if (reads.length > 0) matched = reads;
+    }
 
     // Nothing recognisable: answer with help rather than inventing a delegation.
     if (matched.length === 0) {
