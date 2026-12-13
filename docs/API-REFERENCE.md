@@ -62,6 +62,8 @@ routes whose contract is defined by their handler and tests.
 | `/api/health` | GET | yes |
 | `/api/household` | GET, DELETE | yes |
 | `/api/insights` | GET | yes |
+| `/api/memory` | GET | yes |
+| `/api/memory/[id]` | PATCH, DELETE | yes |
 | `/api/monitoring/status` | GET | yes |
 | `/api/onboarding/complete` | POST | no |
 | `/api/onboarding/summary` | GET | no |
@@ -418,6 +420,36 @@ DB-wide cascade test proves, then the household row. 200 `{ deleted: true }`;
 400 `confirmation_mismatch` otherwise. Sessions are JWTs — the client signs
 out immediately; `AUTH_SESSION_MAX_AGE_SECONDS` (≤900) is the hard revocation
 window.
+
+---
+
+## GET /api/memory
+
+**AG04 "What your planner knows"** (WP-4.8, PRD 7.5): every ACTIVE preference
+entry for the signed-in household, newest first —
+`{ entries: [{ id, memberId, memberName, recipeName, type, value, source, createdAt }] }`.
+`recipeName` is resolved from the recipe box at read time: a learned recipe
+preference stores the recipe *reference*, never its title, so a dish called
+"Peanut Butter Cups" cannot turn a preference entry into an allergen statement.
+401 without a session. Health facts cannot appear here by construction —
+`write_memory` refuses them at write time (see the guard in
+`src/lib/agents/memory.ts`), so this read path needs no redaction step.
+
+## PATCH, DELETE /api/memory/[id]
+
+**PATCH** — the User edits one entry: `{ type?, value?, source? }` (value is a
+string or a structured object). The same guarded writer runs on the NEW value, so
+an edit cannot smuggle a health fact in: 422 `{ error: "memory_health_fact",
+hits: [...] }` with the review-card redirect in `message`, and the stored entry
+stays as it was. 400 `bad_type`/`bad_value`/`bad_source`, 404 `not_found` for a
+foreign or already-deleted id, 200 `{ entry }` otherwise.
+
+**DELETE** — "Forget this": soft delete (`deleted_at`), which is what makes the
+row disappear from this page and from the agent's `get_memory` while PV03
+erasure still removes it with everything else. 200 `{ ok: true, id }`.
+
+Both are User-UI routes: no agent tool reaches them (the reviewer writes through
+`write_memory`, which is a different path with the same guard).
 
 ---
 

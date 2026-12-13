@@ -59,7 +59,7 @@ export function PlannerKnows() {
         return (await res.json()) as { entries: MemoryEntry[] };
       })
       .then((data) => {
-        setEntries(data.entries);
+        setEntries(Array.isArray(data?.entries) ? data.entries : []);
         setError("");
       })
       .catch(() => {
@@ -75,7 +75,10 @@ export function PlannerKnows() {
         if (!res.ok) throw new Error("load_failed");
         return (await res.json()) as { entries: MemoryEntry[] };
       })
-      .then((data) => alive && setEntries(data.entries))
+      .then((data) => {
+        if (!alive) return;
+        setEntries(Array.isArray(data?.entries) ? data.entries : []);
+      })
       .catch(() => {
         if (!alive) return;
         setEntries([]);
