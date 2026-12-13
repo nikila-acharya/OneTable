@@ -24,10 +24,11 @@ verified through CI, never stomped.
   hand-off missing.** M6: 6.1 live; **6.2/6.3/6.4/6.5/6.6 missing.**
 - M7: **all missing** (7.1 preview, 7.2 Stripe test-mode, 7.3 privacy draft
   packet, 7.4 analytics).
-- Known debts: S7 PR #80 (CI snapshot baselines — fixing now); PV03 erasure has
-  no HTTP/UI endpoint (WP-1.5 acceptance incomplete — user cannot delete
-  themselves — fix in R1 block); 2 `hermes-verify-s3-*` prod households pending
-  erasure (needs prod DB creds from owner); cron job must be repointed here.
+- Known debts (refreshed 2026-12-13): ~~S7~~ merged (#80). ~~PV03 endpoint~~
+  shipped in R1 (#83: DELETE /api/household, exact-phrase gate). ~~s3 probes~~
+  erased via PV03 seam 12-13 (0 users/tokens/orphans; creds pulled, used,
+  deleted). ~~cron~~ repointed. Outstanding: Gate B sheet due ~12-16 (R2 rule
+  values unreviewed), Gate AG chat week 12-19, Gate C packet 12-19.
 - Gates: A passed, RD alias table passed. **B (RD rule values + floors),
   AG (owner chat-only week), C (privacy lawyer) open.**
 
