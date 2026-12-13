@@ -21,6 +21,7 @@ import {
 } from "../../../db/schema";
 import type { Db } from "../db";
 import type { ActionLogEntry, AgentRole, ApprovalCard, RunMode } from "@/agent/runtime";
+import { revertUpdateScoringWeights, revertWriteMemory } from "./reviewer-tools";
 
 /** agent_run_mode is chat|scheduled|event; the runtime calls the user path "conversational". */
 export function toRunMode(mode: RunMode): "chat" | "scheduled" | "event" {
@@ -250,10 +251,30 @@ export async function listActions(
   return opts.reversibleOnly ? views.filter((v) => v.reversible) : views;
 }
 
-export type UndoOutcome = "undone" | "not_found" | "not_reversible" | "window_closed";
+export type UndoOutcome = "undone" | "not_found" | "not_reversible" | "window_closed" | "revert_failed";
 
 /** AG05 / PRD: an applied action may be reverted within 7 days. */
 const UNDO_WINDOW_DAYS = 7;
+
+/**
+ * Per-tool state reverters (PRD 7.8 AC: "undoing an A-level action restores the
+ * exact previous state"). Tools that carry an undo payload but have no reverter
+ * here can only be marked undone — the inbox shows them as such — so adding a
+ * tool without adding its reverter is visible, never silently wrong.
+ */
+async function revertToolState(
+  db: Db,
+  action: { tool: string; runId: string; undoPayload: unknown },
+  householdId: string,
+): Promise<boolean> {
+  if (action.tool === "write_memory") {
+    return revertWriteMemory(db, householdId, action.undoPayload);
+  }
+  if (action.tool === "update_scoring_weights") {
+    return revertUpdateScoringWeights(db, householdId, action.runId, action.undoPayload);
+  }
+  return true;
+}
 
 export async function undoAction(db: Db, householdId: string, actionId: string): Promise<UndoOutcome> {
   const [found] = await db
@@ -266,6 +287,15 @@ export async function undoAction(db: Db, householdId: string, actionId: string):
 
   const ageDays = (Date.now() - found.a.createdAt.getTime()) / 86_400_000;
   if (ageDays > UNDO_WINDOW_DAYS) return "window_closed";
+
+  // The data first, then the marker: a reverter that throws or refuses must
+  // never leave an action logged as undone while its effect still stands.
+  const reverted = await revertToolState(db, {
+    tool: found.a.tool,
+    runId: found.runId,
+    undoPayload: found.a.undoPayload,
+  }, householdId);
+  if (!reverted) return "revert_failed";
 
   await db
     .update(agentAction)

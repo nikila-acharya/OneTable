@@ -23,6 +23,10 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
     if (outcome === "window_closed") {
       return NextResponse.json({ error: "undo_window_closed" }, { status: 410 });
     }
+    if (outcome === "revert_failed") {
+      // The state could not be restored, so the action is NOT marked undone.
+      return NextResponse.json({ error: "revert_failed" }, { status: 409 });
+    }
     return NextResponse.json({ error: "not_reversible" }, { status: 409 });
   } catch (e) {
     if (e instanceof AuthenticationError) {

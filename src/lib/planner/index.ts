@@ -60,6 +60,13 @@ export interface PlanOptions {
    */
   bands?: Record<"breakfast" | "lunch" | "dinner", { min_inclusive?: number; max_exclusive?: number }>;
   /**
+   * R3 / WP-4.8 (AG04 plan learner): recipeId -> scoring weight, already bounded
+   * 0.5x–2x by src/lib/agents/weights.ts. Absent = no learning yet. Weights
+   * order candidates AFTER every hard filter, and an all-uniform (or missing)
+   * map draws the same plan as before weights existed.
+   */
+  weights?: Record<string, number>;
+  /**
    * R2 / ST-slot-time-cap: per-slot prep+cook minute budgets, loaded from
    * rules/planner_rules.yaml via timeCapsFromSet(). Absent or null = not
    * enforced (the honest `enforced: false` marker); when present the filter is
@@ -298,10 +305,33 @@ export function createPlan(options: PlanOptions): MealPlan {
     // but already-used dishes, repeating is better than a hole in the week; that
     // fallback is deliberate (a missing meal is worse than a familiar one).
     const usedToday = new Set<string>();
+    // R3 / WP-4.8: the Weekly Reviewer's bounded weights (PRD 7.5) reorder the
+    // SURVIVORS of every hard filter — allergens, diet, bands, time caps and
+    // floors have already run on `list` by this point, so a weight of 2.0 can
+    // make a dish more likely, never eligible. With no learned weights (or all
+    // weights equal) `weightedPick` draws the identical index SeededRandom.choice
+    // would have, which keeps every pre-R3 plan — and the committed e2e
+    // snapshots — byte-for-byte the same.
+    const weightFor = (r: Recipe): number => {
+      const w = options.weights?.[r.id];
+      return typeof w === "number" && Number.isFinite(w) && w > 0 ? w : 1;
+    };
+    const weightedPick = (list: Recipe[]): Recipe => {
+      const uniform = list.every((r) => weightFor(r) === weightFor(list[0]!));
+      if (uniform) return rng.choice(list);
+      const total = list.reduce((sum, r) => sum + weightFor(r), 0);
+      const target = rng.next() * total;
+      let acc = 0;
+      for (let i = 0; i < list.length; i++) {
+        acc += weightFor(list[i]!);
+        if (target < acc) return list[i]!;
+      }
+      return list[list.length - 1]!;
+    };
     const pick = (candidates: Recipe[]): { recipe: Recipe; repeated: boolean } => {
       const fresh = candidates.filter((r) => !usedToday.has(r.id));
       const list = fresh.length > 0 ? fresh : candidates;
-      const chosen = rng.choice(list);
+      const chosen = weightedPick(list);
       if (!chosen) {
         throw new Error(
           `createPlan: no candidate recipe left for ${dateStr} (pool=${options.pool.length}, available after allergens=${availableRecipes.length})`,
