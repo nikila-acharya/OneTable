@@ -170,15 +170,20 @@ describe("toDelegationResult", () => {
 
 describe("createTeamDelegate — pre-registry refusals", () => {
   const db = {} as never; // must never be touched on these paths
-  it("unwired specialists refuse without touching the registry", async () => {
+  // R3 slice B: setup IS wired now (it reads the thread, tested live); the
+  // honestly-refused specialist left for the R5 scope is activity.
+  it("activity still refuses without touching the registry", async () => {
     const delegate = createTeamDelegate(db, { householdId: "hh", runId: "run-1" });
-    const r = await delegate(task("setup", "add a member"));
+    const r = await delegate(task("activity", "set a running goal"));
     expect(r.error).toBe("specialist_not_wired");
   });
 
-  it("a scout task with no URL in the message refuses before any fetch", async () => {
+  it("a scout task with no URL and no searchable word asks instead of fetching", async () => {
     const delegate = createTeamDelegate(db, { householdId: "hh", runId: "run-1" });
-    const r = await delegate(task("scout", "import my favourite blog recipes"));
-    expect(r.error).toBe("no_url_in_message");
+    const r = await delegate(task("scout", "do you know any recipes?"));
+    expect(r.success).toBe(true);
+    expect(r.toolsCalled).toBe(0);
+    const output = r.output as { summary?: string };
+    expect(output.summary).toContain("a word");
   });
 });

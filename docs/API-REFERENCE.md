@@ -266,7 +266,8 @@ one-tap endpoint, and already-marked slots are left alone. 200
 ## POST /api/approvals/[id]/apply
 
 Executes an ALREADY-APPROVED proposal. Two kinds apply here: reflow drafts
-(WP-6.1) and registry proposals such as `accept_plan` raised from chat (R1) —
+(WP-6.1) and registry proposals such as `accept_plan` raised from chat (R1) or
+the setup agent's `create_or_update_member` / `set_attendance` cards (R3) —
 the latter replay through the ToolRegistry, which re-checks household match,
 status, expiry and the exact payload hash before the handler runs. Reflow
 proposals with `tool="reflow_week"` and

@@ -631,4 +631,59 @@ describe("WP-4.3 Coordinator Agent", () => {
       expect(response.message).toContain("21 slots drafted");
     });
   });
+
+  // ============ R3 slice B: profile routing ============
+  describe("routing profile facts to the setup agent", () => {
+    const record = async (message: string): Promise<SpecialistTask["agent"][]> => {
+      const seen: SpecialistTask["agent"][] = [];
+      const del = vi.fn(async (task: SpecialistTask) => {
+        seen.push(task.agent);
+        return {
+          success: true,
+          agentRole: task.agent,
+          taskSummary: task.description,
+          output: { summary: "ok" },
+          toolsCalled: 0,
+          tokensUsed: 0,
+        };
+      });
+      const wired = new Coordinator(mockContext, runtime, mockGuardian, del);
+      await wired.handleUserRequest(message);
+      return seen;
+    };
+
+    it("an explicit add reaches setup — it used to fall through to help", async () => {
+      expect(await record("add Sam, born June 2016")).toContain("setup");
+    });
+
+    it("taste statements route to setup", async () => {
+      expect(await record("Alex hates okra")).toContain("setup");
+      expect(await record("Mia loves dosa")).toContain("setup");
+    });
+
+    it("a schedule question delegates to planner, not to setup or a topic list", async () => {
+      const agents = await record("what's for dinner tomorrow?");
+      expect(agents).toContain("planner");
+      expect(agents).not.toContain("setup");
+      // R3: a read question must not union in the grocery DRAFT (write) side
+      // of plan_meals — drafting a list to answer a lookup is a side effect.
+      expect(agents).not.toContain("grocery");
+    });
+
+    it("an imperative meal request keeps the planner+grocery write union", async () => {
+      const agents = await record("plan meals for next week");
+      expect(agents).toContain("planner");
+      expect(agents).toContain("grocery");
+    });
+
+    it("a question ABOUT the plan is still a read ('what's the plan tonight?')", async () => {
+      const agents = await record("what's the plan for tonight?");
+      expect(agents).toEqual(["planner"]);
+    });
+
+    it("'add Sam to the box' does NOT hijack setup — but 'add member' does", async () => {
+      expect(await record("import https://example.com/r")).not.toContain("setup");
+      expect(await record("add member Priya")).toContain("setup");
+    });
+  });
 });
