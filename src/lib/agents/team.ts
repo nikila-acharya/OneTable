@@ -45,6 +45,9 @@ import { importRecipeFromUrl } from "../recipes/import";
 import { createFetcher } from "../intake/fetcher";
 import { openRouterClient } from "../recipes/openrouter-client";
 import { DEFAULT_PARSER_MODEL } from "../recipes/llm-parser";
+import { reviewerToolImplementations } from "./reviewer-tools";
+import { analyzeLastCompletedWeek } from "./review";
+import { hasEquivalentMemory } from "./memory";
 
 /** The action_log tool_level column is the R/A/P/X enum; 'Team' and 'unknown'
  *  only ever appear on DENIED attempts (delegate is structural, X is banned) —
@@ -305,6 +308,11 @@ export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): T
   registry.register("planner", acceptPlanTool(db, now));
   registry.register("grocery", draftGroceryTool(db, now));
   registry.register("scout", importRecipeTool(db, now));
+  // R3 / WP-4.8: the Weekly Reviewer's four roster tools (get_memory,
+  // list_outcomes, write_memory, update_scoring_weights). The registry rejects
+  // any level the manifest does not fix for that name, so this is the whole
+  // permission surface the reviewer gets.
+  for (const tool of reviewerToolImplementations(db)) registry.register("reviewer", tool);
   return registry;
 }
 
@@ -517,10 +525,132 @@ export function createTeamDelegate(
         if (!url) return refused(task, "no_url_in_message");
         return toDelegationResult(task, "import_recipe_url", await registry.call("scout", "import_recipe_url", { url }, call));
       }
-      // setup / activity / reviewer have no specialist agent on the runtime
-      // until R3 wires them; refusing is the honest answer (never a mock).
+      case "reviewer": {
+        const run = await runWeeklyReview(db, registry, {
+          householdId: ctx.householdId,
+          runId: ctx.runId,
+          now,
+        });
+        if (run.code === "no_completed_week") return refused(task, run.code);
+        const output: SpecialistOutput = {
+          summary: run.note,
+          card: {
+            type: "summary",
+            title: `Weekly review — week of ${run.weekStart}`,
+            content: {
+              weekStart: run.weekStart,
+              counts: run.counts,
+              memoriesWritten: run.memoriesWritten,
+              memoriesSkippedAsDuplicates: run.memoriesSkipped,
+              memoriesRefused: run.memoriesRefused,
+              weights: run.weightsApplied,
+            },
+          },
+        };
+        return {
+          success: true,
+          agentRole: task.agent,
+          taskSummary: task.description,
+          output,
+          toolsCalled: run.toolsCalled,
+          tokensUsed: 0,
+        };
+      }
+      // setup has no specialist agent on the runtime until the next R3 slice;
+      // refusing is the honest answer (never a mock).
       default:
         return refused(task, "specialist_not_wired");
     }
   };
+}
+
+/**
+ * The Weekly Reviewer's write path (WP-4.8, and the first leg of the AG02 cycle
+ * in R3's dispatcher). The analysis is deterministic; the EFFECTS go through the
+ * reviewer's own A-level registry tools, so each memory entry and each weight is
+ * permission-checked, action-logged and undoable exactly like every other agent
+ * action — this function holds no side-effect path of its own.
+ */
+export interface WeeklyReviewRunResult {
+  code: "ok" | "no_completed_week";
+  weekStart: string;
+  note: string;
+  counts: { slots: number; cooked: number; skipped: number; eatenOut: number; moved: number; unanswered: number };
+  memoriesWritten: { type: string; value: unknown }[];
+  memoriesSkipped: number;
+  /** Entries the memory guard refused because they mention a health fact. */
+  memoriesRefused: { type: string; reason: string }[];
+  weightsApplied: { key: string; value: number; clamped: boolean }[];
+  toolsCalled: number;
+}
+
+export async function runWeeklyReview(
+  db: Db,
+  registry: ToolRegistry,
+  ctx: { householdId: string; runId: string; now: () => Date },
+): Promise<WeeklyReviewRunResult> {
+  const empty = {
+    code: "no_completed_week" as const,
+    weekStart: "",
+    note: "",
+    counts: { slots: 0, cooked: 0, skipped: 0, eatenOut: 0, moved: 0, unanswered: 0 },
+    memoriesWritten: [],
+    memoriesSkipped: 0,
+    memoriesRefused: [],
+    weightsApplied: [],
+    toolsCalled: 0,
+  };
+  const review = await analyzeLastCompletedWeek(db, ctx.householdId, ctx.now);
+  if (!review) return empty;
+
+  const call = { runId: ctx.runId, householdId: ctx.householdId };
+  const out: WeeklyReviewRunResult = { ...empty, code: "ok", weekStart: review.weekStart, note: review.note, counts: review.counts };
+
+  for (const m of review.memories) {
+    if (await hasEquivalentMemory(db, ctx.householdId, m.type, m.value)) {
+      out.memoriesSkipped += 1;
+      continue;
+    }
+    const r = await registry.call(
+      "reviewer",
+      "write_memory",
+      {
+        ...(m.memberId ? { memberId: m.memberId } : {}),
+        type: m.type,
+        value: m.value as Record<string, unknown> | string,
+        source: m.source,
+      },
+      call,
+    );
+    out.toolsCalled += 1;
+    const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
+    if (!r.ok || res.ok === false) {
+      out.memoriesRefused.push({ type: m.type, reason: String(res.message ?? (r.ok ? "tool_refused" : r.error)) });
+    } else {
+      out.memoriesWritten.push({ type: m.type, value: m.value });
+    }
+  }
+
+  if (review.weights.length > 0) {
+    const r = await registry.call(
+      "reviewer",
+      "update_scoring_weights",
+      { weights: review.weights.map((w) => ({ key: w.key, value: w.value })) },
+      call,
+    );
+    out.toolsCalled += 1;
+    const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
+    const applied = Array.isArray(res.weights) ? (res.weights as Record<string, unknown>[]) : [];
+    if (r.ok && res.ok !== false) {
+      for (const a of applied) {
+        out.weightsApplied.push({
+          key: String(a.key),
+          value: Number(a.to),
+          clamped: a.clamped === true,
+        });
+      }
+    }
+  }
+
+  return out;
 }

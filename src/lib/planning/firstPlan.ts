@@ -27,6 +27,7 @@ import { toAllergens } from "../health/allergen-vocabulary";
 import { MealPlannerAgent, type MemberProfile } from "../../agent/meal-planner";
 import type { Db } from "../db";
 import { loadRecipePool, type ExcludeReason } from "./pool";
+import { weightsForPlanner } from "../agents/weights";
 import { bandsFromSet, loadRuleSet, ruleSetSummary, timeCapsFromSet } from "../rules";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -214,6 +215,10 @@ export async function generateWeekPlan(
     // R2: ST-slot-time-cap budgets from the same rule-set version that gets
     // recorded below — the week cannot drift from the caps it is audited for.
     timeCaps: timeCapsFromSet(ruleSet),
+    // R3 / AG04: the household's learned weights. An empty map (no review yet)
+    // draws exactly the pre-R3 plan, so this is additive for every household
+    // that has never been reviewed.
+    weights: await weightsForPlanner(db, householdId),
     ruleSetVersion: ruleSet.version,
   });
 

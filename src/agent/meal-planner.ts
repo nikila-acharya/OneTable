@@ -54,6 +54,9 @@ export interface PlanRequest {
   /** R2: YAML-driven slot time caps (timeCapsFromSet). null = declared but not
    *  enforced; firstPlan always passes what the live rule set says. */
   timeCaps?: PlanOptions["timeCaps"];
+  /** R3 / AG04: the household's bounded learner weights (recipeId -> 0.5x–2x).
+   *  Only ever reorders rule-passing candidates. */
+  weights?: PlanOptions["weights"];
   ruleSetVersion?: string;
 }
 
@@ -140,6 +143,7 @@ export class MealPlannerAgent {
         ),
         ...(request.bands ? { bands: request.bands } : {}),
         ...(request.timeCaps !== undefined ? { timeCaps: request.timeCaps } : {}),
+        ...(request.weights !== undefined ? { weights: request.weights } : {}),
         floorKcal: household.floorKcal,
         floorsReviewed: household.floorsReviewed,
         ...(request.ruleSetVersion ? { ruleSetVersion: request.ruleSetVersion } : {}),
