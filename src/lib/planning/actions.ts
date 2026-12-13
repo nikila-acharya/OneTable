@@ -22,7 +22,7 @@ import { agentAction, agentRun, groceryItem, groceryList, plan as planTable, pla
 import type { slotOutcome } from "../../../db/schema";
 import type { Db } from "../db";
 import { SeededRandom, type Recipe, type SlotKind } from "../planner";
-import { bandsFromSet, loadRuleSet, ruleSetSummary } from "../rules";
+import { bandsFromSet, loadRuleSet, ruleSetSummary, timeCapsFromSet } from "../rules";
 import { loadPlanningContext, type PlanningContext } from "./firstPlan";
 
 /** The stored check-off vocabulary (MP02): what happened to a planned meal. */
@@ -52,16 +52,26 @@ export class PlanActionError extends Error {
   }
 }
 
-/** Mirrors createPlan's bands, sourced from rules/*.yaml (WP-3.1); snack stays unbanded. */
+/** Mirrors createPlan's bands and slot time caps, sourced from rules/*.yaml
+ *  (WP-3.1 / R2); snack stays unbanded and uncapped. */
 type BandWire = { min_inclusive?: number; max_exclusive?: number };
 function inBand(kcal: number, b: BandWire): boolean {
   return (b.min_inclusive === undefined || kcal >= b.min_inclusive) && (b.max_exclusive === undefined || kcal < b.max_exclusive);
 }
-export function forSlot(pool: Recipe[], mealType: SlotKind, bands: ReturnType<typeof bandsFromSet>): Recipe[] {
+export function forSlot(
+  pool: Recipe[],
+  mealType: SlotKind,
+  bands: ReturnType<typeof bandsFromSet>,
+  caps?: ReturnType<typeof timeCapsFromSet>,
+): Recipe[] {
   if (mealType === "snack") return pool;
   const byEnergy = pool.filter((r) => inBand(r.caloriesPerServing, bands[mealType]));
-  const tagged = byEnergy.filter((r) => (r.mealTypes ?? []).includes(mealType));
-  return tagged.length > 0 ? tagged : byEnergy;
+  // MP02: "the swap suggester offers 3 alternatives that pass all rules and fit
+  // the time limit" — the cap is part of the candidate definition, not a score.
+  const cap = caps?.[mealType];
+  const byTime = cap === undefined ? byEnergy : byEnergy.filter((r) => r.prepMinutes + r.cookMinutes <= cap);
+  const tagged = byTime.filter((r) => (r.mealTypes ?? []).includes(mealType));
+  return tagged.length > 0 ? tagged : byTime;
 }
 
 export function drawSeed(base: number, ...parts: (string | number)[]): number {
@@ -121,11 +131,13 @@ export async function proposeAlternates(
 ): Promise<SlotAlternateView[]> {
   const { slot, weekPlan, siblings } = await requireSlot(db, householdId, slotId);
   const ctx = opts.ctx ?? (await loadPlanningContext(db, householdId, new Date(weekPlan.weekStart)));
-  const bands = bandsFromSet(loadRuleSet());
+  const ruleSet = loadRuleSet();
+  const bands = bandsFromSet(ruleSet);
+  const caps = timeCapsFromSet(ruleSet);
   const usedThatDay = new Set(
     siblings.filter((s) => s.date === slot.date && s.id !== slot.id && s.sharedRecipeId).map((s) => s.sharedRecipeId as string),
   );
-  const candidates = forSlot(ctx.pool.recipes, slot.mealType as SlotKind, bands).filter(
+  const candidates = forSlot(ctx.pool.recipes, slot.mealType as SlotKind, bands, caps).filter(
     (r) => r.id !== slot.sharedRecipeId && !usedThatDay.has(r.id),
   );
   if (!candidates.length) throw new PlanActionError("no_alternates", "no safe alternate left for this slot");
@@ -244,6 +256,7 @@ export async function regenerate(
   const ctx = await loadPlanningContext(db, householdId, new Date(weekPlan.weekStart));
   const ruleSet = loadRuleSet();
   const bands = bandsFromSet(ruleSet);
+  const caps = timeCapsFromSet(ruleSet);
   const rng = new SeededRandom(drawSeed(weekPlan.seed, "regen", opts.nonce ?? 1));
   const previous: Array<{ slotId: string; recipeId: string | null }> = [];
   const updates: Array<{ slotId: string; recipeId: string }> = [];
@@ -263,8 +276,8 @@ export async function regenerate(
   }
   for (const s of ordered) {
     const usedToday = assignedByDay.get(s.date) ?? new Set<string>();
-    const candidates = forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands).filter((r) => r.id !== s.sharedRecipeId && !usedToday.has(r.id));
-    const pool = candidates.length ? candidates : forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands); // repeat beats a hole (ADR-124 fallback)
+    const candidates = forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands, caps).filter((r) => r.id !== s.sharedRecipeId && !usedToday.has(r.id));
+    const pool = candidates.length ? candidates : forSlot(ctx.pool.recipes, s.mealType as SlotKind, bands, caps); // repeat beats a hole (ADR-124 fallback)
     const pick = new SeededRandom(drawSeed(rng.next() * 2147483647, s.id)).choice(pool);
     previous.push({ slotId: s.id, recipeId: s.sharedRecipeId });
     updates.push({ slotId: s.id, recipeId: pick.id });
@@ -371,6 +384,16 @@ export interface PlanWeekView {
     memberIds: string[];
     outcome: SlotOutcomeValue | null;
   }>;
+  /** R2 (WP-3.2/3.3 surface): plan totals vs the DRI target and the SG03 floor.
+   *  target/floor come from the draft-time snapshot in plan.prefs_json, so a
+   *  pre-R2 week renders totals without a target line instead of lying. */
+  totals: {
+    avgDailyKcal: number;
+    days: Array<{ date: string; kcal: number }>;
+    targetKcal: number | null;
+    floorKcal: number | null;
+    floorsReviewed: boolean;
+  } | null;
 }
 
 /** The Plan tab's single read: this household's week, with names and energy. */
@@ -398,11 +421,34 @@ export async function currentWeekPlanView(db: Db, householdId: string): Promise<
   const kcalById = new Map(nuts.map((n) => [n.recipeId, Number(n.perServing?.kcal ?? null)]));
   const members = slots.length ? await db.select().from(slotMember).where(inArray(slotMember.slotId, slots.map((s) => s.id))) : [];
   const titleById = new Map(recs.map((r) => [r.id, r.title]));
+
+  // R2 totals: per-day cooked energy (snacks included when planned), averaged
+  // across the days that actually carry nutrition data.
+  const byDate = new Map<string, number>();
+  for (const s of slots) {
+    if (s.sharedRecipeId) {
+      const k = kcalById.get(s.sharedRecipeId);
+      if (typeof k === "number" && Number.isFinite(k)) byDate.set(s.date, (byDate.get(s.date) ?? 0) + k);
+    }
+  }
+  const days = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, kcal]) => ({ date, kcal: Math.round(kcal) }));
+  const prefs = (p.prefsJson ?? {}) as Record<string, unknown>;
+  const totals = days.length
+    ? {
+        avgDailyKcal: Math.round(days.reduce((sum, d) => sum + d.kcal, 0) / days.length),
+        days,
+        targetKcal: typeof prefs.targetEnergyKcal === "number" ? prefs.targetEnergyKcal : null,
+        floorKcal: typeof prefs.floorKcal === "number" ? prefs.floorKcal : null,
+        floorsReviewed: prefs.floorsReviewed !== false,
+      }
+    : null;
+
   return {
     planId: p.id,
     weekStart: p.weekStart,
     seed: p.seed,
     status: p.status,
+    totals,
     slots: slots
       .map((s) => ({
         slotId: s.id,

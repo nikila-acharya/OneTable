@@ -233,18 +233,19 @@ describe.skipIf(!hasDb)("planning against real rows", { timeout: 30000 }, () => 
     expect(ids).toContain(aloo);
   });
 
-  // Vegan, not vegetarian: the starter library (migration 0008) ships recipes that
-  // ASSERT vegetarian, so a vegetarian member is now genuinely satisfiable and this
-  // test would prove nothing - it would pass only because some other household's
-  // shared row happened to carry the tag. Vegan is the diet nothing in the library
-  // asserts, which keeps the property under test intact: an unproven diet excludes
-  // the recipe instead of letting the planner infer vegetarianism from "paneer".
+  // Kosher, not vegetarian/vegan: the starter library (0008 + R2's 0012 quick
+  // dishes, which DO assert vegan truthfully) ships recipes that ASSERT
+  // vegetarian/vegan, so those diets are genuinely satisfiable and this test
+  // would prove nothing — it would pass only because some other household's
+  // shared row happened to carry the tag. Kosher is a diet nothing in the
+  // library asserts, which keeps the property under test intact: an unproven
+  // diet excludes the recipe instead of letting the planner guess provenance.
   it("refuses to plan for a diet no recipe asserts, rather than guessing from ingredient text", { timeout: 30000 }, async () => {
     const hh = await newHousehold("pool-diet");
-    const m = await newMember(hh, { name: "Vegan", birthYm: "1995-06", diet: "vegan" });
+    const m = await newMember(hh, { name: "Kosher", birthYm: "1995-06", diet: "kosher" });
     await newRecipe(hh, { title: "Paneer", kcal: 450, tags: [] });
 
-    const out = await loadRecipePool(db, hh, [{ id: m, allergens: [], otherAllergens: [], conditions: [], diet: "vegan" }]);
+    const out = await loadRecipePool(db, hh, [{ id: m, allergens: [], otherAllergens: [], conditions: [], diet: "kosher" }]);
     expect(out.recipes).toHaveLength(0);
     expect(out.blockedOn).toBe("diet_provenance_unavailable");
   });

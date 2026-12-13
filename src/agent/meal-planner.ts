@@ -1,7 +1,9 @@
 /**
  * WP-4.5 — MealPlanner Agent: Deterministic meal plan drafting.
  * Translates user preferences to meal plans via M3 planner tools.
- * Applies SG02 energy floor: under-18 members → maintenance only, no deficit.
+ * Targets come from the cited DRI table (WP-3.2); SG02 (no deficit under 18)
+ * and SG03 (adult energy floors, placeholder until Gate B) are enforced by
+ * src/lib/nutrition/targets.ts, not by formulas invented in this file.
  * Read-only access (R) to M3 tools; no execution (X); approval-gated (A) for plan locks.
  */
 
@@ -21,11 +23,15 @@ import {
   regenerate,
   swap,
 } from "@/lib/planner";
+import { computeHouseholdTarget, TargetError } from "@/lib/nutrition/targets";
 
 export interface MemberProfile {
   memberId: string;
   name: string;
   age: number;
+  /** db member_sex values feed the DRI lookup; absent = "unspecified", which
+   * WP-3.2 resolves to the conservative (female, lower) column. */
+  sex?: string;
   activity: "sedentary" | "light" | "moderate" | "active" | "very_active";
   allergies: string[];
   conditions: string[];
@@ -45,6 +51,9 @@ export interface PlanRequest {
   /** WP-3.1: YAML-driven band limits + rule-set version (server path always
    *  supplies these; absent = planner's pinned ADR-124 defaults). */
   bands?: PlanOptions["bands"];
+  /** R2: YAML-driven slot time caps (timeCapsFromSet). null = declared but not
+   *  enforced; firstPlan always passes what the live rule set says. */
+  timeCaps?: PlanOptions["timeCaps"];
   ruleSetVersion?: string;
 }
 
@@ -86,14 +95,29 @@ export class MealPlannerAgent {
       }
 
       // Extract and validate member preferences
-      const { allergens, targetEnergy, dietPreferences } =
-        this.extractPreferences(request.memberProfiles);
+      const { allergens, dietPreferences } = this.collectPreferences(request.memberProfiles);
 
-      // Apply SG02 energy floor: under-18 → maintenance only, no deficit
-      const adjustedTarget = this.applySG02EnergyFloor(
-        request.memberProfiles,
-        targetEnergy,
-      );
+      // WP-3.2 (R2): the household target is the DRI-based aggregate from the
+      // cited rules/dri_targets.yaml table — replacing the invented
+      // "simplified Harris-Benedict" this file used to ship. SG02 and SG03 are
+      // enforced inside the calculator: a deficit for an under-18 member throws
+      // (never requested here — weight-loss flows are out of MVP scope), and a
+      // target below an adult energy floor rejects the draft outright.
+      let household;
+      try {
+        household = computeHouseholdTarget(
+          request.memberProfiles.map((p) => ({
+            memberId: p.memberId,
+            age: p.age,
+            sex: p.sex ?? "unspecified",
+            activity: p.activity,
+          })),
+        );
+      } catch (e) {
+        if (e instanceof TargetError) return { success: false, error: e.message };
+        throw e;
+      }
+      const adjustedTarget = household.targetKcal;
 
       // Build plan options
       if (!request.pool || request.pool.length === 0) {
@@ -115,6 +139,9 @@ export class MealPlannerAgent {
           request.memberProfiles,
         ),
         ...(request.bands ? { bands: request.bands } : {}),
+        ...(request.timeCaps !== undefined ? { timeCaps: request.timeCaps } : {}),
+        floorKcal: household.floorKcal,
+        floorsReviewed: household.floorsReviewed,
         ...(request.ruleSetVersion ? { ruleSetVersion: request.ruleSetVersion } : {}),
       };
 
@@ -357,63 +384,27 @@ export class MealPlannerAgent {
   }
 
   /**
-   * Extract allergens and diet preferences from member profiles.
+   * Collect the household-wide allergen and diet unions (R2: energy moved to
+   * the cited DRI calculator — this function no longer invents kcal numbers).
    */
-  private extractPreferences(
+  private collectPreferences(
     profiles: MemberProfile[],
   ): {
     allergens: string[];
-    targetEnergy: number;
     dietPreferences: string[];
   } {
     const allergens = new Set<string>();
     const dietPreferences = new Set<string>();
-    let totalEnergy = 0;
 
     for (const profile of profiles) {
       profile.allergies.forEach((a) => allergens.add(a));
       profile.dietPreferences.forEach((d) => dietPreferences.add(d));
-      totalEnergy += this.estimateEnergyNeeds(profile.age, profile.activity);
     }
 
     return {
       allergens: Array.from(allergens),
-      targetEnergy: Math.round(totalEnergy / profiles.length),
       dietPreferences: Array.from(dietPreferences),
     };
-  }
-
-  /**
-   * Estimate daily energy needs based on age and activity (Harris-Benedict simplified).
-   */
-  private estimateEnergyNeeds(age: number, activity: string): number {
-    // Base metabolic rate (BMR) estimate
-    const baseBMR = age < 18 ? 1200 : 1500; // Simplified
-    const activityMultipliers: Record<string, number> = {
-      sedentary: 1.2,
-      light: 1.375,
-      moderate: 1.55,
-      active: 1.725,
-      very_active: 1.9,
-    };
-    const multiplier = activityMultipliers[activity] || 1.55;
-    return Math.round(baseBMR * multiplier);
-  }
-
-  /**
-   * Apply SG02 energy floor: under-18 members get maintenance only, no deficit.
-   */
-  private applySG02EnergyFloor(
-    profiles: MemberProfile[],
-    targetEnergy: number,
-  ): number {
-    const hasUnder18 = profiles.some((p) => p.age < 18);
-    if (hasUnder18) {
-      // Under-18 members: maintenance only, no caloric deficit
-      // Return maintenance target, not deficit target
-      return Math.round(targetEnergy * 1.0); // No reduction for under-18
-    }
-    return targetEnergy;
   }
 
   /**

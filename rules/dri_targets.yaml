@@ -1,0 +1,71 @@
+# WP-3.2 — DRI general energy targets (SG02/SG03 inputs), PRD 5.4: "Values are
+# loaded from cited data files, not hard-coded guesses." This file IS that data
+# file: every number below is transcribed verbatim from the published tables.
+#
+# Source: National Academies of Sciences, Engineering, and Medicine. 2023.
+# Dietary Reference Intakes for Energy. Washington, DC: The National Academies
+# Press. doi:10.17226/26818 — Appendix M (United States), NORMAL WEIGHT rows:
+#   boys  M-1, girls M-2 (ages 3, 4-8, 9-13, 14-18),
+#   men   M-3, women M-4 (ages 19-30, 31-50, 51-70, >70).
+# URL (verified 2026-12-12): https://www.nationalacademies.org/read/26818/chapter/24
+# Appendix M is expressed "based on median height and weight for each age
+# group" — exactly what OneTable needs, because the app stores no anthropometrics
+# (PRD 5.1: no weight on the member profile).
+#
+# Engineering choices that are NOT in the book and therefore await Gate B review
+# (reviewed_by stays null until the signed sheet lands, PRD 13.3):
+#  - PAL mapping: app enum {sedentary, light, moderate, active, very_active}
+#    -> report columns {Inactive, Low Active, Active, Very Active}. light and
+#    moderate both map to Low Active [Proposed: most self-reported "moderate"
+#    adults land in the PAL 1.4-1.6 band; Gate B row].
+#  - sex other/unspecified uses the female column: the report publishes no
+#    mixed column, and PRD 5.1 says the prefer-not-to-say fallback is "the more
+#    conservative value"; the lower energy figure is the conservative choice
+#    for a target (over-estimating invites deficit planning downstream).
+#  - the 14-18 child row is used for 14 through 18.99 as published; under-3
+#    approximated by the published age-3 row (the book gives 0-2 only as
+#    monthly TEE+deposition tables) [Proposed, Gate B row].
+# SG02 (under-18 maintenance-only) lives in planner_rules.yaml as
+# SG02-no-deficit-under-18; the calculator refuses deficit requests under 18.
+
+rules:
+  - id: DR01-dri-energy-targets
+    description: General daily energy targets equal the published DRI EERs in the dri table below (no code constants)
+    applies_to: { scope: member_energy_target }
+    type: hard
+    check: target.energy_kcal == dri.eer(age_band, sex, pal)
+    enforced: true
+    source:
+      name: NASEM Dietary Reference Intakes for Energy (2023), Appendix M — United States, normal-weight rows, EER (kcal/d)
+      url: https://www.nationalacademies.org/read/26818/chapter/24
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+
+dri_targets:
+  source:
+    name: NASEM Dietary Reference Intakes for Energy (2023), doi:10.17226/26818, Appendix M (U.S., normal weight)
+    url: https://www.nationalacademies.org/read/26818/chapter/24
+  pal_mapping:
+    sedentary: inactive
+    light: low_active
+    moderate: low_active
+    active: active
+    very_active: very_active
+  bands:
+    - { sex: male, age_min: 0,  age_max: 3,   inactive: 1006, low_active: 1158, active: 1137, very_active: 1151 }
+    - { sex: male, age_min: 4,  age_max: 8,   inactive: 1406, low_active: 1506, active: 1580, very_active: 1677 }
+    - { sex: male, age_min: 9,  age_max: 13,  inactive: 2018, low_active: 2104, active: 2297, very_active: 2517 }
+    - { sex: male, age_min: 14, age_max: 18,  inactive: 2687, low_active: 2839, active: 3138, very_active: 3496 }
+    - { sex: male, age_min: 19, age_max: 30,  inactive: 2593, low_active: 2796, active: 2972, very_active: 3269 }
+    - { sex: male, age_min: 31, age_max: 50,  inactive: 2464, low_active: 2669, active: 2848, very_active: 3152 }
+    - { sex: male, age_min: 51, age_max: 70,  inactive: 2221, low_active: 2422, active: 2603, very_active: 2887 }
+    - { sex: male, age_min: 71, age_max: 200, inactive: 1923, low_active: 2113, active: 2297, very_active: 2535 }
+    - { sex: female, age_min: 0,  age_max: 3,   inactive: 1031, low_active: 1051, active: 1113, very_active: 1142 }
+    - { sex: female, age_min: 4,  age_max: 8,   inactive: 1265, low_active: 1366, active: 1429, very_active: 1575 }
+    - { sex: female, age_min: 9,  age_max: 13,  inactive: 1712, low_active: 1905, active: 1997, very_active: 2270 }
+    - { sex: female, age_min: 14, age_max: 18,  inactive: 2029, low_active: 2248, active: 2390, very_active: 2690 }
+    - { sex: female, age_min: 19, age_max: 30,  inactive: 2015, low_active: 2174, active: 2310, very_active: 2536 }
+    - { sex: female, age_min: 31, age_max: 50,  inactive: 1933, low_active: 2093, active: 2230, very_active: 2457 }
+    - { sex: female, age_min: 51, age_max: 70,  inactive: 1780, low_active: 1938, active: 2075, very_active: 2298 }
+    - { sex: female, age_min: 71, age_max: 200, inactive: 1565, low_active: 1717, active: 1854, very_active: 2065 }

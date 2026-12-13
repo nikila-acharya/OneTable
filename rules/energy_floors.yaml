@@ -1,0 +1,46 @@
+# WP-3.3 — SG03 adult daily energy floors (PRD 5.4). VALUES ARE PLACEHOLDERS.
+# The PRD is explicit: "The floor values are set by a registered dietitian
+# [Guessing on values]. Until then they live in rules/energy_floors.yaml with
+# reviewed: false, and the app shows a dev-only banner," and "Hermes must not
+# invent clinical numbers." So these are NOT invented: the numbers are the
+# lower bounds of the NIH/NIDDK published general-guidance minimum daily meal
+# plans (1,200 kcal women / 1,500 kcal men), adopted as cited placeholders.
+# They remain `reviewed: false` with reviewed_by null until the Gate B
+# dietitian sheet is signed (PRD 13.3 — no agent flips them; Gate B, due
+# 12-16, confirms or replaces them — they are the sheet's first rows).
+#
+# Enforcement live since R2: computeHouseholdTarget REJECTS a household target
+# below the strictest adult floor in the household (hard marker below), and
+# while reviewed_by is null every surface naming a floor shows FLOOR_BANNER_COPY
+# ("Safety thresholds pending dietitian review.").
+
+rules:
+  - id: SG03-adult-floor-female
+    description: Adult female daily energy floor — placeholder anchored to the NIH/NIDDK published general-guidance minimum (1,200), pending Gate B RD review
+    applies_to: { scope: household_daily_target, sex: female, age_gte: 19 }
+    type: hard
+    check: plan.target_energy_kcal >= 1200
+    params: { floor_kcal: 1200 }
+    reviewed: false
+    enforced: true
+    source:
+      name: NIH/NIDDK Guiding Principles — diet plans "should supply 1,200 to 1,500 kcal/day for women" (lower bound adopted as SG03 placeholder; Gate B owns the final value)
+      url: https://niddk.nih.gov/-/media/Files/Health-Information/Health-Professionals/Diabetes/health-care-professionals/Guiding-Principles.pdf
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
+
+  - id: SG03-adult-floor-male
+    description: Adult male daily energy floor — placeholder anchored to the NIH/NIDDK published general-guidance minimum (1,500), pending Gate B RD review
+    applies_to: { scope: household_daily_target, sex: male, age_gte: 19 }
+    type: hard
+    check: plan.target_energy_kcal >= 1500
+    params: { floor_kcal: 1500 }
+    reviewed: false
+    enforced: true
+    source:
+      name: NIH/NIDDK Guiding Principles — diet plans "and 1,500 to 1,800 kcal/day for men" (lower bound adopted as SG03 placeholder; Gate B owns the final value)
+      url: https://niddk.nih.gov/-/media/Files/Health-Information/Health-Professionals/Diabetes/health-care-professionals/Guiding-Principles.pdf
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null

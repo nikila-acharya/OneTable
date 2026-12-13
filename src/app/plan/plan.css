@@ -20,3 +20,9 @@ button.ot-linkbtn { background: none; border: none; color: var(--ot-accent, #036
 .ot-plan-day-btns { display: flex; align-items: baseline; gap: 14px; }
 button.ot-checkbtn { border: 1px solid var(--ot-border, #e5e7eb); border-radius: 999px; background: var(--ot-surface, #fff); color: var(--ok, #1a7f37); cursor: pointer; padding: 3px 10px; font-size: 0.85rem; }
 button.ot-checkbtn:disabled { opacity: 0.55; cursor: default; }
+/* R2: plan totals surface (WP-3.2 targets + WP-3.3 floors). */
+.ot-plan-totals { border: 1px solid var(--ot-line, #e3e7ee); border-radius: 10px; padding: 10px 12px; margin: 10px 0 14px; background: var(--ot-surface, #fff); }
+.ot-plan-totals-head { margin: 0 0 6px; font-size: 0.95rem; }
+.ot-plan-totals-days { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 4px 12px; font-size: 0.85rem; color: var(--ot-muted, #57606a); }
+.ot-plan-totals-days li { display: flex; justify-content: space-between; gap: 8px; }
+.ot-plan-banner { margin: 8px 0 0; font-size: 0.82rem; color: var(--ot-warn, #8a5a00); background: var(--ot-warn-soft, #fff4d6); border-radius: 8px; padding: 6px 8px; }

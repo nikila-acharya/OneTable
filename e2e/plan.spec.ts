@@ -80,17 +80,33 @@ function slots(accepted: boolean): SlotFix[] {
 }
 
 function planView(accepted: boolean) {
+  const slotRows = slots(accepted).map((s) => ({
+    recipeId: s.slotId,
+    locked: false,
+    outcome: null,
+    ...s,
+  }));
+  // R2: the totals the server would compute from this exact week (deterministic
+  // because the slot fixture is fixed) — target/floor are the DRI + SG03
+  // placeholder snapshot, floorsReviewed:false so the banner is in the baseline.
+  const byDate = new Map<string, number>();
+  for (const s of slotRows) {
+    if (typeof s.kcal === "number") byDate.set(s.date, (byDate.get(s.date) ?? 0) + s.kcal);
+  }
+  const days = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, kcal]) => ({ date, kcal }));
   return {
     plan: {
       planId: PLAN_ID,
       weekStart: "2026-11-30",
       status: accepted ? "accepted" : "draft",
-      slots: slots(accepted).map((s) => ({
-        recipeId: s.slotId,
-        locked: false,
-        outcome: null,
-        ...s,
-      })),
+      totals: {
+        avgDailyKcal: Math.round(days.reduce((sum, d) => sum + d.kcal, 0) / days.length),
+        days,
+        targetKcal: 2174,
+        floorKcal: 1200,
+        floorsReviewed: false,
+      },
+      slots: slotRows,
     },
   };
 }

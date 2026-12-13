@@ -85,6 +85,13 @@
       "when": 1795629037825,
       "tag": "0011_rd_pass",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797114715283,
+      "tag": "0012_starter_quick",
+      "breakpoints": true
     }
   ]
 }
