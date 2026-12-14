@@ -51,7 +51,10 @@ import { hasEquivalentMemory } from "./memory";
 import { registerMemberTools } from "../members/tools";
 import { scoutSearchToolImplementations, extractRecipeQuery } from "./scout-search";
 import { runSetupTurn } from "./setup-agent";
+import { proposeSwapTool, reflowWeekTool } from "./plan-action-tools";
+import { resolveDayWord, resolveMealWord } from "./schedule-time";
 import { currentWeekPlanView } from "../planning/actions";
+import { householdToday } from "../tracking/outcome";
 
 /** The action_log tool_level column is the R/A/P/X enum; 'Team' and 'unknown'
  *  only ever appear on DENIED attempts (delegate is structural, X is banned) —
@@ -339,6 +342,10 @@ export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): T
   registry.register("planner", draftPlanTool(db, now));
   registry.register("planner", acceptPlanTool(db, now));
   registry.register("planner", getPlanTool(db, now));
+  // R3 slice C1 (WP-4.6): the planner's remaining roster tools — swap and
+  // reflow drafts through the SAME services the Plan tab uses.
+  registry.register("planner", proposeSwapTool(db, now));
+  registry.register("planner", reflowWeekTool(db, now));
   registry.register("grocery", draftGroceryTool(db, now));
   registry.register("scout", importRecipeTool(db, now));
   // R3 slice B (WP-4.7): the scout's read side — the box answer to
@@ -437,6 +444,16 @@ function executedSummary(tool: string, r: Record<string, unknown>): { summary: s
       .join("; ");
     return {
       summary: `Week of ${String(r.weekStart)} (${String(r.status)}): ${String(r.slots)} meals. Up next — ${lines}. Full grid on the Plan tab.`,
+    };
+  }
+  if (tool === "propose_swap") {
+    return {
+      summary: `Swapped ${String(r.mealType)} on ${String(r.date)} to "${String(r.toTitle)}" — reversible from the inbox if that wasn't the intent.`,
+    };
+  }
+  if (tool === "reflow_week") {
+    return {
+      summary: `Drafted ${String(r.changed ?? 0)} new meal(s) for ${String(r.date)} — approve or decline the card in your Inbox; nothing has changed yet.`,
     };
   }
   return { summary: `${tool} completed.` };
@@ -589,18 +606,36 @@ export function createTeamDelegate(
             await registry.call("planner", "accept_plan", { planId }, call),
           );
         }
+        // R3 slice C1 (WP-4.6): swap and reflow are real registry tools now,
+        // resolved from the user's own day word — deterministic, and "which
+        // day?" beats guessing. Checked BEFORE the read-question form so
+        // "swap tomorrow" swaps instead of just reading the plan.
+        if (/\bswap(ped)?\b/i.test(task.description)) {
+          const date = resolveDayWord(task.description, await householdToday(db, ctx.householdId));
+          if (!date) return refused(task, "which_day");
+          const mealType = resolveMealWord(task.description);
+          const input = mealType ? { date, mealType } : { date };
+          return toDelegationResult(
+            { ...task, inputs: input },
+            "propose_swap",
+            await registry.call("planner", "propose_swap", input, call),
+          );
+        }
+        if (/\breflow(s|ed)?\b/i.test(task.description)) {
+          const date = resolveDayWord(task.description, await householdToday(db, ctx.householdId));
+          if (!date) return refused(task, "which_day");
+          return toDelegationResult(
+            { ...task, inputs: { date } },
+            "reflow_week",
+            await registry.call("planner", "reflow_week", { date }, call),
+          );
+        }
         // R3 slice B: a read question gets the READ tool, not a fresh draft.
         // Before this, "what's for dinner tomorrow" routed to planner and ran
         // draft_plan — silently creating a week nobody asked to create.
         if (/\b(what'?s|whats|schedule|tonight|today|tomorrow|this week|the plan|plan so far)\b/i.test(task.description) &&
             !/\b(draft|regenerate|re-plan|replan)\b/i.test(task.description)) {
           return toDelegationResult(task, "get_plan", await registry.call("planner", "get_plan", {}, call));
-        }
-        // Swap/reflow have real UI flows (Plan tab buttons + the S6 reflow
-        // approval path). Until their registry handlers land in slice C, the
-        // honest answer is the steering, never a full re-draft pretending.
-        if (/\b(swap|reflow)\b/i.test(task.description)) {
-          return refused(task, "swap_and_reflow_run_from_the_plan_tab");
         }
         return toDelegationResult(task, "draft_plan", await registry.call("planner", "draft_plan", {}, call));
       }

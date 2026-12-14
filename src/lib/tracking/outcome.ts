@@ -298,6 +298,55 @@ export async function applyReflowDraft(db: Db, householdId: string, approvalId: 
   });
 }
 
+/**
+ * R3 slice C (WP-4.6, registry tool `reflow_week`): draft a reflow for a day
+ * the USER named in chat ("we're away on Friday — reflow it") without any
+ * check-off. Same generator as the skip path, same storage contract: a PENDING
+ * approval row (tool `reflow_week`, kind `reflow_day`) that the existing
+ * decision/apply routes already understand. Nothing changes on the plan until
+ * the household approves the card. With no skipped anchor the whole day's
+ * unlocked, unmarked, filled slots become re-draw targets.
+ */
+export async function draftReflowForDate(
+  db: Db,
+  householdId: string,
+  date: string,
+  runId: string | null,
+): Promise<{ approvalId: string; planId: string; changed: number; titles: string[] } | null> {
+  const weekPlan = await db
+    .select()
+    .from(planTable)
+    .where(and(eq(planTable.householdId, householdId), sql`${planTable.weekStart} <= ${date}`))
+    .orderBy(desc(planTable.weekStart))
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+  if (!weekPlan) throw new OutcomeError("not_found", "no plan covers that date yet");
+  const slots = await db.select().from(planSlot).where(eq(planSlot.planId, weekPlan.id));
+  if (!slots.some((s) => s.date === date)) throw new OutcomeError("not_found", "no meals are planned on that date");
+
+  const reflow = await buildDayReflow(db, householdId, weekPlan, slots, date);
+  if (!reflow) return null;
+
+  const [row] = await db
+    .insert(approval)
+    .values({
+      householdId,
+      runId,
+      tool: "reflow_week",
+      proposalJson: reflow.proposal,
+      proposalHash: canonicalProposalHash(reflow.proposal),
+      status: "pending",
+    })
+    .returning({ id: approval.id });
+  const slotsPlan = (reflow.proposal.slots ?? []) as Array<{ toTitle: string }>;
+  return {
+    approvalId: row!.id,
+    planId: weekPlan.id,
+    changed: slotsPlan.length,
+    titles: slotsPlan.map((s) => s.toTitle),
+  };
+}
+
 /** findSlotForOutcome / parse helpers back the chat check-off path. */
 
 /**
