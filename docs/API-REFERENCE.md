@@ -45,7 +45,7 @@ Error responses use this shape (matching the existing M2 routes):
 
 ## Complete route index
 
-Every handler under `src/app/**/route.ts` (23 routes, generated from the tree;
+Every handler under `src/app/**/route.ts` (24 routes, generated from the tree;
 `tests/unit/docs/route-index.test.ts` fails if this list drifts). Prose sections
 below cover the ones an integrator is most likely to call; the rest are real
 routes whose contract is defined by their handler and tests.
@@ -59,6 +59,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
 | `/api/consent` | GET, POST | no |
+| `/api/cron/weekly-plan` | GET | yes |
 | `/api/health` | GET | yes |
 | `/api/household` | GET, DELETE | yes |
 | `/api/insights` | GET | yes |
@@ -278,6 +279,26 @@ double-apply (accept_plan is idempotent by service design). 200
 `{actionId, changed, keptLocked}` / `{tool, result}`; 404 `not_found`
 (foreign/unknown id); 409 `not_approved` / `already_applied` /
 `empty_day`.
+
+## GET /api/cron/weekly-plan
+
+The AG02 dispatcher trigger (R3 / WP-4.9). Vercel Cron calls it on the schedule
+in `vercel.json` (daily); for every unpaused household whose scheduled
+occurrence (PRD default Sunday 09:00 household-local, `household.timezone`)
+passed within the last 48 hours it runs the weekly planning cycle: Weekly
+Reviewer → `draft_plan` (next week) → a pending `accept_plan` card in the
+Inbox. Not a household user endpoint — auth is the Vercel CRON_SECRET bearer
+convention.
+
+| Status | When |
+| --- | --- |
+| 200 | scan done: `{ok, due, processed, deferred, results:[{householdId, code, weekStart, approvalId}]}`; codes: `ran` / `already_ran` / `agent_paused` / `planner_refused` / `failed` (one household never starves the rest) |
+| 401 | missing or wrong bearer token |
+| 503 | `cron_not_configured` — CRON_SECRET unset; the endpoint is never open by default |
+
+The cycle is idempotent: a recent `agent_run` with
+`trigger_ref = weekly-plan:<occurrence-date>` reports `already_ran` and writes
+nothing, so an accidental double-fire cannot draft twice.
 
 ## GET /api/health
 

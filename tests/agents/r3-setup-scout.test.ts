@@ -254,7 +254,7 @@ describe.skipIf(!hasDb)("R3 slice B: setup + scout + planner reads (live DB)", (
     expect((await db.select().from(planTable).where(eq(planTable.householdId, hid))).length).toBe(plansBefore);
   });
 
-  it("planner summarizes an existing plan; swap wording is steered to the Plan tab", async () => {
+  it("planner summarizes an existing plan; a swap for an empty day is refused by the TOOL (slice C1)", async () => {
     const [recipe] = await db.select({ id: recipeTable.id }).from(recipeTable).where(eq(recipeTable.householdId, hid)).limit(1);
     const [p] = await db
       .insert(planTable)
@@ -264,9 +264,12 @@ describe.skipIf(!hasDb)("R3 slice B: setup + scout + planner reads (live DB)", (
     const res = await delegate()({ agent: "planner", description: "what's on this week?", inputs: {} });
     expect(outSummary(res)).toContain("Week of 2026-12-14");
     const plansBefore = (await db.select().from(planTable).where(eq(planTable.householdId, hid))).length;
+    // Slice C1 wired propose_swap: "swap thursday dinner" now REACHES the
+    // tool and is refused by real slot resolution (nothing is planned on the
+    // resolved Thursday), not by the old steer-to-the-Plan-tab refusal.
     const swap = await delegate()({ agent: "planner", description: "swap thursday dinner", inputs: {} });
     expect(swap.success).toBe(false);
-    expect(swap.error).toBe("swap_and_reflow_run_from_the_plan_tab");
+    expect(swap.error).toBe("no_slot_on_day");
     expect((await db.select().from(planTable).where(eq(planTable.householdId, hid))).length).toBe(plansBefore);
   });
 
