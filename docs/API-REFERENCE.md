@@ -45,7 +45,7 @@ Error responses use this shape (matching the existing M2 routes):
 
 ## Complete route index
 
-Every handler under `src/app/**/route.ts` (24 routes, generated from the tree;
+Every handler under `src/app/**/route.ts` (generated from the tree;
 `tests/unit/docs/route-index.test.ts` fails if this list drifts). Prose sections
 below cover the ones an integrator is most likely to call; the rest are real
 routes whose contract is defined by their handler and tests.
@@ -55,6 +55,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/actions` | GET | yes |
 | `/api/actions/[id]/undo` | POST | yes |
 | `/api/agents/chat` | GET, POST | yes |
+| `/api/agents/settings` | GET, PATCH | yes |
 | `/api/approvals` | GET | yes |
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
@@ -426,6 +427,40 @@ page. Session-scoped; the household is never a query parameter.
 ```
 
 **Errors:** 401 without a session.
+
+---
+
+## GET, PATCH /api/agents/settings
+
+AG06 (WP-4.10): the household's agent autonomy + schedule. Session-scoped;
+the household is never a parameter.
+
+**GET** — the full settings view. `tools` is the manifest **A-level** set and
+nothing else: per PRD 7.2 movement is DOWN only, so P/R/X tools have no
+toggle to offer. `level` is what the agent will actually do today ('P' once
+demoted).
+
+```json
+{
+  "agentPaused": false,
+  "weeklyRunWeekday": 0, "weeklyRunHour": 9,
+  "quietStartMinute": 1260, "quietEndMinute": 420, "nudgeCapPerDay": 2,
+  "tools": [{ "name": "draft_plan", "defaultLevel": "A", "level": "A" }]
+}
+```
+
+**PATCH** — partial update, upserts on first write. Accepted keys:
+`agentPaused` (bool), `askFirstTools` (array of manifest-A names — any other
+name, level or shape is a 400 `invalid_askFirstTools` and nothing is written),
+`weeklyRunWeekday` 0–6, `weeklyRunHour` 0–23, `quietStartMinute` /
+`quietEndMinute` 0–1440, `nudgeCapPerDay` 0–24. The response is the fresh
+view plus `levels`. Settings apply from the NEXT agent run (chat and the
+weekly dispatcher load them per run — no cache); pausing never blocks manual
+app use or inbox decisions. Quiet hours and the cap are stored now and
+enforced with the WP-6.2 nudge engine.
+
+**Errors:** 401 unauthenticated · 404 household_not_found ·
+400 invalid_json / empty_patch / invalid_<field>.
 
 ---
 

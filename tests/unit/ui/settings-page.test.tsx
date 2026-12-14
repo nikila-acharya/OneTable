@@ -27,6 +27,22 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: init?.body });
+      // AG06 (slice C2) rides in on the same page: answer its loader too so the
+      // PV03 assertions see the component in its ready state, not the error one.
+      if (url === "/api/agents/settings") {
+        return json({
+          agentPaused: false,
+          weeklyRunWeekday: 0,
+          weeklyRunHour: 9,
+          quietStartMinute: 1260,
+          quietEndMinute: 420,
+          nudgeCapPerDay: 2,
+          tools: [
+            { name: "draft_plan", level: "A" },
+            { name: "import_recipe_url", level: "A" },
+          ],
+        });
+      }
       if (method === "DELETE") return json({ deleted: true });
       return json({ name: "Test Household", timezone: "UTC", members: 2 });
     }),

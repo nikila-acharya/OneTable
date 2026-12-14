@@ -28,6 +28,7 @@ import { SafetyGuardian } from "@/agent/safety-guardian";
 import { Coordinator } from "@/agent/coordinator";
 import type { GuardianDecisionRecord } from "@/agent/safety-rules";
 import { createTeamDelegate } from "@/lib/agents/team";
+import { autonomyOverridesFrom, loadAgentSettings } from "@/lib/agents/settings";
 import {
   conversationFor,
   finishRun,
@@ -73,6 +74,29 @@ export async function POST(req: Request) {
   try {
     const { userId, householdId } = await requireUser();
     const db = getDb();
+
+    // AG06 (slice C2): the pause switch turns off ALL agent runs, chat
+    // included. The reply is deterministic (no run, no LLM, no tool) and
+    // lands in the thread so the history shows what happened; every manual
+    // surface of the app keeps working — that is the half of the PRD sentence
+    // "while the app keeps working by hand".
+    const settings = await loadAgentSettings(db, householdId);
+    if (settings.agentPaused) {
+      const conversationId = await conversationFor(db, householdId);
+      await recordMessage(db, { conversationId, householdId, role: "user", content: message });
+      const reply =
+        "The agents are paused, so I did nothing with that. You can switch them back on in Settings → Agent autonomy. Everything else in the app works as usual.";
+      await recordMessage(db, { conversationId, householdId, role: "assistant", content: reply });
+      return NextResponse.json({
+        runId: null,
+        message: reply,
+        cards: [],
+        approvalId: null,
+        paused: true,
+        delegationsSummary: null,
+        budgetStatus: null,
+      });
+    }
 
     const conversationId = await conversationFor(db, householdId);
     await recordMessage(db, { conversationId, householdId, role: "user", content: message });
@@ -144,7 +168,10 @@ export async function POST(req: Request) {
       context,
       runtime,
       guardian,
-      createTeamDelegate(db, { householdId, runId }),
+      // AG06 (slice C2): the household's stored demotions are applied to the
+      // SAME registry the chat already runs through — a demoted A tool raises
+      // an approval card here exactly as it would in the scheduled cycle.
+      createTeamDelegate(db, { householdId, runId, autonomy: autonomyOverridesFrom(settings.askFirstTools) }),
     );
     const response = await coordinator.handleUserRequest(message, members);
     await persistRecords(response.guardianRecords ?? []);

@@ -4,11 +4,13 @@
  * NOT an agent endpoint: this is the deterministic dispatcher wake-up that
  * Vercel Cron calls on the schedule declared in vercel.json (the queue-less
  * equivalent of a pg-boss scheduled job in this deployment; see the ADR-style
- * note in src/lib/agents/weekly-cycle.ts). For every household whose
- * Sunday-9:00-local occurrence passed within the due window it runs the
- * weekly cycle: Weekly Reviewer → draft_plan → accept_plan card in the
- * Inbox. The cycle itself is idempotent (recent scheduled run = already_ran),
- * so an accidental double-fire changes nothing.
+ * note in src/lib/agents/weekly-cycle.ts). For every household whose own
+ * scheduled occurrence (AG06 per-household day/hour, default Sunday 09:00
+ * local) passed within the due window it runs the weekly cycle: Weekly
+ * Reviewer → draft_plan → accept_plan card in the Inbox (or the draft_plan
+ * card itself when the household moved drafting to "ask me first"). The cycle
+ * itself is idempotent (recent scheduled run = already_ran), so an accidental
+ * double-fire changes nothing.
  *
  * Auth: Vercel's cron convention — Authorization: Bearer $CRON_SECRET.
  *  - CRON_SECRET unset  → 503 (never an open endpoint by default)

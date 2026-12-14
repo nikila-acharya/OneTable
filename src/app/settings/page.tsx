@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { PlannerKnows } from "@/components/settings/PlannerKnows";
+import { AgentAutonomy } from "@/components/settings/AgentAutonomy";
 
 const CONFIRM_PHRASE = "DELETE MY DATA";
 
@@ -98,6 +99,8 @@ export default function SettingsPage() {
       )}
 
       <PlannerKnows />
+
+      <AgentAutonomy />
 
       <section aria-labelledby="ot-danger" className="ot-danger-zone">
         <h2 id="ot-danger">Delete household and all data</h2>

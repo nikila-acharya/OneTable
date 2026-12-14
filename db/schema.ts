@@ -334,6 +334,42 @@ export const householdSettings = pgTable('household_settings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * AG06 (PRD 7.2 + 8) — the household's agent settings, R3 slice C2.
+ * One row per household; ABSENT row = every PRD default (Sunday 09:00 run,
+ * quiet hours 21:00–07:00 [Proposed], 2 nudges/day [Proposed], no tool
+ * demoted). `askFirstTools` holds ONLY A-level tool names demoted to P by the
+ * User ("ask me before importing anything"); PRD 7.2 allows movement DOWN
+ * only, so the service layer rejects any name that is not manifest-level A
+ * before it can ever land here, and the registry re-checks on construction.
+ * The pause switch itself lives on `household.agent_paused` (WP-0.2 column,
+ * read by the dispatcher); this table owns everything else on the AG06 page.
+ * Cascades from household (PV03).
+ */
+export const householdAgentSettings = pgTable('household_agent_settings', {
+  householdId: uuid('household_id')
+    .primaryKey()
+    .references(() => household.id, { onDelete: 'cascade' }),
+  /** A-level tool names the User moved down to P (ask me first). */
+  askFirstTools: text('ask_first_tools').array().notNull().default(sql`'{}'::text[]`),
+  /** AG02 scheduled run: 0=Sunday … 6=Saturday, household-local. */
+  weeklyRunWeekday: integer('weekly_run_weekday').notNull().default(0),
+  weeklyRunHour: integer('weekly_run_hour').notNull().default(9),
+  /** AG03 quiet hours, minutes from local midnight; the nudge engine
+   *  (WP-6.2) reads these — stored here so AG06 is ONE settings page. */
+  quietStartMinute: integer('quiet_start_minute').notNull().default(21 * 60),
+  quietEndMinute: integer('quiet_end_minute').notNull().default(7 * 60),
+  nudgeCapPerDay: integer('nudge_cap_per_day').notNull().default(2),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+},
+(t) => [
+  check('household_agent_settings_weekday_check', sql`${t.weeklyRunWeekday} >= 0 AND ${t.weeklyRunWeekday} <= 6`),
+  check('household_agent_settings_hour_check', sql`${t.weeklyRunHour} >= 0 AND ${t.weeklyRunHour} <= 23`),
+  check('household_agent_settings_quiet_start_check', sql`${t.quietStartMinute} >= 0 AND ${t.quietStartMinute} <= 1440`),
+  check('household_agent_settings_quiet_end_check', sql`${t.quietEndMinute} >= 0 AND ${t.quietEndMinute} <= 1440`),
+  check('household_agent_settings_cap_check', sql`${t.nudgeCapPerDay} >= 0 AND ${t.nudgeCapPerDay} <= 24`),
+]);
+
 /** Exactly one User per household (PRD: single login holder). */
 
 export const appUser = pgTable(
@@ -1679,6 +1715,8 @@ export const schema = {
   household,
 
   householdSettings,
+
+  householdAgentSettings,
 
   appUser,
 
