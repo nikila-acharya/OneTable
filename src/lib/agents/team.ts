@@ -24,6 +24,7 @@ import {
 } from "../../../db/schema";
 import type { Db } from "../db";
 import { ToolRegistry } from "../../../agent/tools/registry";
+import type { AutonomyOverrides } from "../../../agent/tools/registry";
 import type { ToolCallOutcome, ToolImplementation } from "../../../agent/tools/registry";
 import { APPROVAL_TTL_DAYS, hashProposal } from "../../../agent/tools/approvals";
 import type { ApprovalRecord, ApprovalStatus, ApprovalStore } from "../../../agent/tools/approvals";
@@ -332,12 +333,21 @@ export function getPlanTool(db: Db, _now: () => Date): ToolImplementation {
 }
 
 /** Build the household's registry with the tools the live services back today.
- *  R3 adds the specialist agents (setup/reviewer/etc.) on top of this seam. */
-export function buildTeamRegistry(db: Db, now: () => Date = () => new Date()): ToolRegistry {
+ *  R3 adds the specialist agents (setup/reviewer/etc.) on top of this seam.
+ *  `autonomy` (AG06, slice C2): the household's stored A -> P demotions, read
+ *  via autonomyOverridesFor BEFORE building. The ToolRegistry constructor
+ *  rejects anything that is not a demotion, so a poisoned set can only ever
+ *  make the agent ASK, never act (PRD 7.2 movement-down-only). */
+export function buildTeamRegistry(
+  db: Db,
+  now: () => Date = () => new Date(),
+  autonomy: AutonomyOverrides = {},
+): ToolRegistry {
   const registry = new ToolRegistry({
     approvals: new DrizzleApprovalStore(db, now),
     actionLog: new DrizzleActionLog(db),
     now,
+    autonomy,
   });
   registry.register("planner", draftPlanTool(db, now));
   registry.register("planner", acceptPlanTool(db, now));
@@ -587,10 +597,10 @@ export async function applyApprovedProposal(
  */
 export function createTeamDelegate(
   db: Db,
-  ctx: { householdId: string; runId: string; now?: () => Date },
+  ctx: { householdId: string; runId: string; now?: () => Date; autonomy?: AutonomyOverrides },
 ): SpecialistDelegate {
   const now = ctx.now ?? (() => new Date());
-  const registry = buildTeamRegistry(db, now);
+  const registry = buildTeamRegistry(db, now, ctx.autonomy ?? {});
   const call = { runId: ctx.runId, householdId: ctx.householdId };
 
   return async (task) => {
@@ -688,6 +698,7 @@ export function createTeamDelegate(
               memoriesWritten: run.memoriesWritten,
               memoriesSkippedAsDuplicates: run.memoriesSkipped,
               memoriesRefused: run.memoriesRefused,
+              memoriesPendingApproval: run.memoriesPendingApproval,
               weights: run.weightsApplied,
             },
           },
@@ -725,6 +736,10 @@ export interface WeeklyReviewRunResult {
   memoriesSkipped: number;
   /** Entries the memory guard refused because they mention a health fact. */
   memoriesRefused: { type: string; reason: string }[];
+  /** AG06: writes the household demoted to "ask me first" — the registry
+   *  raised approval cards instead of executing; nothing is lost, the User
+   *  decides in the Inbox. */
+  memoriesPendingApproval: number;
   weightsApplied: { key: string; value: number; clamped: boolean }[];
   toolsCalled: number;
 }
@@ -742,6 +757,7 @@ export async function runWeeklyReview(
     memoriesWritten: [],
     memoriesSkipped: 0,
     memoriesRefused: [],
+    memoriesPendingApproval: 0,
     weightsApplied: [],
     toolsCalled: 0,
   };
@@ -768,6 +784,11 @@ export async function runWeeklyReview(
       call,
     );
     out.toolsCalled += 1;
+    if (r.ok && r.outcome === "approval_requested") {
+      // AG06 demotion: the entry waits as an approval card, not a refusal.
+      out.memoriesPendingApproval += 1;
+      continue;
+    }
     const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
     if (!r.ok || res.ok === false) {
       out.memoriesRefused.push({ type: m.type, reason: String(res.message ?? (r.ok ? "tool_refused" : r.error)) });

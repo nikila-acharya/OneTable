@@ -24,6 +24,18 @@ const svc = vi.hoisted(() => ({
   parseMealOutcomeStatement: vi.fn((): unknown => null),
   householdToday: vi.fn(async () => null),
   setSlotOutcome: vi.fn(),
+  // AG06 (slice C2): the route reads the household's settings on every turn —
+  // default mock = unpaused household with no demotions (the pre-C2 behavior).
+  loadAgentSettings: vi.fn(async () => ({
+    agentPaused: false,
+    askFirstTools: [] as string[],
+    weeklyRunWeekday: 0,
+    weeklyRunHour: 9,
+    quietStartMinute: 1260,
+    quietEndMinute: 420,
+    nudgeCapPerDay: 2,
+    exists: false,
+  })),
 }));
 
 vi.mock("@/lib/auth", () => {
@@ -45,7 +57,17 @@ vi.mock("@/lib/db", () => ({ getDb: () => ({}) }));
 // shape the route turns into WHICH response + persistence; the registry's own
 // behaviour is tested where it lives (tests/members/tools.test.ts, live R1 file).
 vi.mock("@/lib/agents/team", () => ({
-  createTeamDelegate: () => svc.delegate,
+  createTeamDelegate: (_db: unknown, ctx: unknown) => {
+    teamCtx.last = ctx;
+    return svc.delegate;
+  },
+}));
+
+const teamCtx = vi.hoisted(() => ({ last: null as unknown }));
+
+vi.mock("@/lib/agents/settings", () => ({
+  loadAgentSettings: svc.loadAgentSettings,
+  autonomyOverridesFrom: (names: string[]) => Object.fromEntries(names.map((n) => [n, "P"])),
 }));
 
 vi.mock("@/lib/agents/persistence", () => ({
@@ -102,6 +124,58 @@ describe("POST /api/agents/chat", () => {
     const res = await post("   ");
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "message_required" });
+  });
+
+  it("AG06 pause: deterministic refusal, no run started, nothing delegated, thread still records both messages", async () => {
+    svc.loadAgentSettings.mockResolvedValueOnce({
+      agentPaused: true,
+      askFirstTools: [],
+      weeklyRunWeekday: 0,
+      weeklyRunHour: 9,
+      quietStartMinute: 1260,
+      quietEndMinute: 420,
+      nudgeCapPerDay: 2,
+      exists: true,
+    });
+    const res = await post("plan meals for next week");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.paused).toBe(true);
+    expect(body.runId).toBeNull();
+    expect(String(body.message)).toContain("paused");
+    // "turns off ALL agent runs": no run row, no Guardian, no delegation.
+    expect(svc.startRun).not.toHaveBeenCalled();
+    expect(svc.delegate).not.toHaveBeenCalled();
+    expect(svc.recordGuardianDecision).not.toHaveBeenCalled();
+    // ...but the conversation stays honest: user message + refusal are recorded.
+    expect(svc.recordMessage).toHaveBeenCalledTimes(2);
+    const roles = (svc.recordMessage.mock.calls as unknown[][]).map((c) => (c[1] as { role: string }).role);
+    expect(roles).toEqual(["user", "assistant"]);
+  });
+
+  it("AG06 demotions reach the team registry on every turn", async () => {
+    svc.loadAgentSettings.mockResolvedValueOnce({
+      agentPaused: false,
+      askFirstTools: ["draft_plan"],
+      weeklyRunWeekday: 2,
+      weeklyRunHour: 7,
+      quietStartMinute: 1260,
+      quietEndMinute: 420,
+      nudgeCapPerDay: 2,
+      exists: true,
+    });
+    svc.delegate.mockResolvedValue({
+      success: true,
+      agentRole: "planner",
+      taskSummary: "plan",
+      output: { summary: "Asked first.", card: null },
+      toolsCalled: 1,
+      tokensUsed: 0,
+    });
+    const res = await post("plan meals for next week");
+    expect(res.status).toBe(200);
+    const ctx = teamCtx.last as { autonomy?: Record<string, string> };
+    expect(ctx?.autonomy).toEqual({ draft_plan: "P" });
   });
 
   it("golden path: A-level draft reply, real members, both guardian verdicts persisted, run completed", async () => {

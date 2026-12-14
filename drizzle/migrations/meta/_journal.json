@@ -92,6 +92,13 @@
       "when": 1797114715283,
       "tag": "0012_starter_quick",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797292800000,
+      "tag": "0013_ag06_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -23,20 +23,30 @@
  *   accepted weeks only, S5 contract). Firing it at draft time would refuse
  *   every household; the grocery step belongs to WP-5.0 (R4). The cycle raises
  *   the accept_plan card — "Next week is ready for review" in the Inbox.
- * - The per-household run day/hour is AG06 (slice C2); until then the PRD's
- *   [Proposed] default (Sunday 09:00 household-local, household.timezone)
- *   applies.
+ * - The per-household run day/hour WAS AG06 (slice C2). It is now: both this
+ *   file and the scan read household_agent_settings, falling back to the PRD
+ *   [Proposed] default (Sunday 09:00 household-local, household.timezone).
+ *   Autonomy demotions apply here too: the cycle builds the SAME registry
+ *   chat uses with the household's ask-first overrides, so a demoted draft_plan
+ *   posts an approval card instead of drafting (code 'ask_first').
  */
 import { and, desc, eq, gte, like } from "drizzle-orm";
-import { agentRun, approval as approvalTable, household as householdTable } from "../../../db/schema";
+import {
+  agentRun,
+  approval as approvalTable,
+  household as householdTable,
+  householdAgentSettings,
+} from "../../../db/schema";
 import type { Db } from "../db";
 import { buildTeamRegistry, runWeeklyReview } from "./team";
+import { autonomyOverridesFor, loadAgentSettings } from "./settings";
 import { startRun, finishRun, guardianMembersFor, recordGuardianDecision } from "./persistence";
 import { AgentRuntime } from "@/agent/runtime";
 import { SafetyGuardian } from "@/agent/safety-guardian";
 import { newestPastOccurrence, occurrenceDue, addDaysIso } from "./schedule-time";
 
-/** PRD AG02 default [Proposed]: Sunday (0) 09:00 household-local. */
+/** PRD AG02 default [Proposed]: Sunday (0) 09:00 household-local — applies to
+ *  a household with no settings row yet (slice C2 per-household values win). */
 export const DEFAULT_WEEKLY_RUN = { weekday: 0, hour: 9 } as const;
 
 /** How long after the occurrence the scan still counts the household as due
@@ -56,7 +66,10 @@ export type WeeklyCycleCode =
   | "agent_paused"
   | "not_due"
   | "already_ran"
-  | "planner_refused";
+  | "planner_refused"
+  /** AG06: the household moved draft_plan down to "ask me first" — the cycle
+   *  posted an approval card instead of drafting, and nothing else changed. */
+  | "ask_first";
 
 export interface WeeklyCycleResult {
   code: WeeklyCycleCode;
@@ -106,7 +119,13 @@ export async function runWeeklyPlanningCycle(
   // work is the only thing an unattended agent changes, so it goes first.
   if (hh.agentPaused) return { ...base, code: "agent_paused" };
 
-  const occ = newestPastOccurrence(hh.timezone ?? "UTC", DEFAULT_WEEKLY_RUN.weekday, DEFAULT_WEEKLY_RUN.hour, at);
+  // Slice C2: the household's own run day/hour when it has one (AG06/AG02
+  // "day and time editable"), plus the autonomy overrides the registry needs.
+  const settings = await loadAgentSettings(db, householdId);
+  const runDay = settings.weeklyRunWeekday;
+  const runHour = settings.weeklyRunHour;
+
+  const occ = newestPastOccurrence(hh.timezone ?? "UTC", runDay, runHour, at);
   if (!occurrenceDue(at, occ, DUE_WINDOW_MS)) return { ...base, code: "not_due" };
   const key = `${WEEKLY_TRIGGER_PREFIX}${occ!.localDate}`;
   // The cycle lives at the START of the week it prepares: one day after the
@@ -140,7 +159,7 @@ export async function runWeeklyPlanningCycle(
     triggerRef: key,
   });
   const ctx = { householdId, runId, now: cycleClock };
-  const registry = buildTeamRegistry(db, cycleClock);
+  const registry = buildTeamRegistry(db, cycleClock, await autonomyOverridesFor(db, householdId));
   let toolsCalled = 0;
 
   try {
@@ -151,6 +170,13 @@ export async function runWeeklyPlanningCycle(
     // 2) Meal Planner: draft the coming week (A — reversible, logged).
     const drafted = await registry.call("planner", "draft_plan", {}, ctx);
     toolsCalled += 1;
+    if (drafted.ok && drafted.outcome === "approval_requested") {
+      // AG06 (slice C2): the household moved draft_plan down to "ask me
+      // first". The registry posted the card; the cycle stops honestly —
+      // approving that card runs the same draft through the apply path.
+      await finishRun(db, runId, "completed", 0, toolsCalled);
+      return { ...base, code: "ask_first", runId, occurrenceDate: occ!.localDate, approvalId: drafted.approvalId, toolsCalled };
+    }
     const dres = (drafted.ok && drafted.outcome === "executed" ? (drafted.result ?? {}) : {}) as Record<string, unknown>;
     if (!drafted.ok || dres.ok === false) {
       const refuseCode = String(dres.code ?? (drafted.ok ? "tool_refused" : drafted.error));
@@ -213,21 +239,34 @@ export interface HouseholdDue {
 
 /**
  * The dispatcher scan: every unpaused household whose scheduled occurrence
- * passed within the due window. Pure read — the cron route then runs the
- * cycle per hit, and the cooldown guard makes double-fires harmless.
+ * passed within the due window. The occurrence is PER HOUSEHOLD (slice C2):
+ * the left-joined settings row wins, absent = the PRD default. Pure read —
+ * the cron route then runs the cycle per hit, and the cooldown guard makes
+ * double-fires harmless.
  * (Household count is launch-scale; ordering by id keeps scans stable.)
  */
 export async function listDueHouseholds(db: Db, opts: { now?: () => Date } = {}): Promise<HouseholdDue[]> {
   const now = opts.now ?? (() => new Date());
   const at = now();
   const rows = await db
-    .select({ id: householdTable.id, timezone: householdTable.timezone })
+    .select({
+      id: householdTable.id,
+      timezone: householdTable.timezone,
+      weekday: householdAgentSettings.weeklyRunWeekday,
+      hour: householdAgentSettings.weeklyRunHour,
+    })
     .from(householdTable)
+    .leftJoin(householdAgentSettings, eq(householdAgentSettings.householdId, householdTable.id))
     .where(eq(householdTable.agentPaused, false));
   const due: HouseholdDue[] = [];
   for (const r of rows) {
     const tz = r.timezone ?? "UTC";
-    const occ = newestPastOccurrence(tz, DEFAULT_WEEKLY_RUN.weekday, DEFAULT_WEEKLY_RUN.hour, at);
+    const occ = newestPastOccurrence(
+      tz,
+      r.weekday ?? DEFAULT_WEEKLY_RUN.weekday,
+      r.hour ?? DEFAULT_WEEKLY_RUN.hour,
+      at,
+    );
     if (occurrenceDue(at, occ, DUE_WINDOW_MS)) {
       due.push({ householdId: r.id, timezone: tz, occurrenceDate: occ!.localDate });
     }
