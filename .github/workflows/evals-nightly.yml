@@ -1,0 +1,54 @@
+name: Evals nightly (TR-EVALS full set + report artifact)
+
+# PRD 7.6 / WP-4.11: the PR gate for the safety set lives in the Unit job
+# (tests/evals/team-evals.test.ts runs every pack deterministically). This
+# workflow is the nightly "full set" run that renders the REPORT ARTIFACT —
+# per-pack table, PRD 7.6 metrics vs thresholds, failure list, coverage
+# ledger. Deterministic mode: no LLM secret is stored in Actions (by design;
+# live-mode runs happen locally with the owner's BYO key before Gate AG).
+
+on:
+  schedule:
+    - cron: "30 3 * * *" # nightly 22:30 EST-ish (03:30Z)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: Agent eval suite (live DB, deterministic)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: onetable
+          POSTGRES_USER: onetable
+          POSTGRES_PASSWORD: ci_pg_temp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U onetable -d onetable"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://onetable:***@localhost:5432/onetable
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Apply migrations
+        run: npm run db:migrate --if-present
+      - name: Run the full eval pack set
+        run: npx tsx evals/run.ts
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-${{ github.run_number }}
+          path: evals/reports/

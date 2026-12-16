@@ -47,6 +47,7 @@ import { createFetcher } from "../intake/fetcher";
 import { openRouterClient } from "../recipes/openrouter-client";
 import { DEFAULT_PARSER_MODEL } from "../recipes/llm-parser";
 import { reviewerToolImplementations } from "./reviewer-tools";
+import { autonomyOverridesFrom, loadAgentSettings } from "./settings";
 import { analyzeLastCompletedWeek } from "./review";
 import { hasEquivalentMemory } from "./memory";
 import { registerMemberTools } from "../members/tools";
@@ -535,6 +536,20 @@ const APPLY_TOOL_AGENT: Record<string, AgentId> = {
   accept_plan: "planner",
   create_or_update_member: "setup",
   set_attendance: "setup",
+  // R3 slice C3 team-eval finding (t-askfirst-loop): AG06 ask-first demotes
+  // A tools to P, which writes approval rows the Inbox MUST be able to
+  // apply — without these entries a demoted draft_plan card was pend forever.
+  // Replaying the stored payload with the approvalId routes through handleP,
+  // which re-checks status + household + payload hash before executing once.
+  draft_plan: "planner",
+  propose_swap: "planner",
+  draft_grocery_list: "grocery",
+  import_recipe_url: "scout",
+  // reflow_week is NOT here on purpose: its card is applied by
+  // applyReflowDraft (the /api/approvals/[id]/apply route falls back to that
+  // dedicated path exactly because applyApprovedProposal answers
+  // apply_not_supported — the R1 contract test pins it). A registry replay
+  // would PROPOSE another card instead of applying the reflow.
 };
 
 /**
@@ -567,7 +582,11 @@ export async function applyApprovedProposal(
     throw new TeamError("no_run", "this proposal has no agent run to record its action under");
   }
 
-  const registry = buildTeamRegistry(db, now);
+  const registry = buildTeamRegistry(
+    db,
+    now,
+    autonomyOverridesFrom((await loadAgentSettings(db, householdId)).askFirstTools),
+  );
   // Replaying the STORED payload (plus the approvalId) is what re-hashes to the
   // bound proposal_hash — re-deriving it from a UI body would defeat the check.
   const outcome = await registry.call(

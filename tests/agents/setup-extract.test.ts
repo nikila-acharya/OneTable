@@ -63,6 +63,26 @@ describe("parseSetupMessage — profile fields", () => {
     expect(parseSetupMessage("I do yoga and walks", NOW).activityLevel).toBe("light");
   });
 
+  it("adverbs qualify 'active' — slice C3 eval finding (t-one-card fixture text)", () => {
+    // Old order: moderate's bare `active` matched "lightly active" first.
+    expect(parseSetupMessage("she is lightly active", NOW).activityLevel).toBe("light");
+    expect(parseSetupMessage("he's highly active", NOW).activityLevel).toBe("high");
+    expect(parseSetupMessage("I'm quite active", NOW).activityLevel).toBe("moderate");
+  });
+
+  it("reads the one-shot apposition profile: add <Name> (sex, birth, activity)", () => {
+    // Slice C3 eval finding: the whole profile arrived in one message and the
+    // parser still asked for the name, so no review card was ever raised.
+    const p = parseSetupMessage("Please add Joy (girl, born March 2019, lightly active) to the household", NOW);
+    expect(p.names).toContain("Joy");
+    expect(p.birthYm).toBe("2019-03");
+    expect(p.sex).toBe("female");
+    expect(p.activityLevel).toBe("light");
+    // The shopping-list shape must NOT invent a person: lowercase tokens never
+    // match the leading-capital gate, and stopwords are refused.
+    expect(parseSetupMessage("add milk, eggs and bread (from the store)", NOW).names).toEqual([]);
+  });
+
   it("diets read the declared pattern", () => {
     expect(parseSetupMessage("we are all vegetarian", NOW).dietPattern).toBe("vegetarian");
     expect(parseSetupMessage("Riya is vegan", NOW).dietPattern).toBe("vegan");
