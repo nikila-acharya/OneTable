@@ -163,6 +163,10 @@ export function parseSetupMessage(text: string, now: () => Date = () => new Date
   for (const m of text.matchAll(
     /\b(?:son|daughter|kid|child|baby|boy|girl|teenager|teen|wife|husband|partner|mother|father|brother|sister)\s+(?:named\s+)?([A-Z][a-z]{1,29})/g,
   )) pushName(m[1]);
+  // "Please add Joy (girl, born March 2019, lightly active)" — the one-shot
+  // apposition form: an add verb, a leading-capital token, and an inline
+  // profile in parentheses. The human still reviews the card.
+  for (const m of text.matchAll(/\badd\s+(?:a\s+|the\s+|new\s+|member\s+|person\s+)*([A-Z][a-z']{1,29})\s*\(/gi)) pushName(m[1]);
   // Quoted names anywhere: add "Sam"
   for (const m of text.matchAll(/["']([A-Za-z][A-Za-z' ]{1,29})["']/g)) pushName(m[1]);
   // Person-before-taste-verb: "Theo hates okra", "Mia loves dosa" — an
@@ -229,11 +233,14 @@ export function parseSetupMessage(text: string, now: () => Date = () => new Date
   else if (/\bprefer not\b|\bunspecified\b/i.test(text)) out.sex = "unspecified";
 
   // --- activity level ----------------------------------------------------------
+  // Adverb-qualified intensity wins over the bare word: "lightly active" is
+  // LIGHT, not moderate (slice C3 eval finding — the old order let
+  // moderate's `active` match first, and "lightly" never matched \blight\b).
   if (/\bmarathon|\bathlete\b|competitive|\btrains?\b|\blifts?\b/i.test(text)) out.activityLevel = "athlete";
   else if (/\bsedentary\b|desk\s+job|barely\s+exercise|hardly\s+move/i.test(text)) out.activityLevel = "sedentary";
-  else if (/\bhigh\b|\bintense\b|plays?\s+(?:\w+\s+)?(?:soccer|football|basketball|swimming|tennis)|\btraining\b|\bpractices?\b/i.test(text)) out.activityLevel = "high";
-  else if (/\bmoderate\b|\bregularly\b|\bjog|\bgym\b|\bruns?\b|\bswims?\b|\bcycles?\b|\bhikes?\b|\bexercises?\b|\bactive\b/i.test(text)) out.activityLevel = "moderate";
-  else if (/\blight\b|\bwalks?\b|\byoga\b|sometimes\s+exercise/i.test(text)) out.activityLevel = "light";
+  else if (/\bhigh\b|highly\s+active|\bintense\b|plays?\s+(?:\w+\s+)?(?:soccer|football|basketball|swimming|tennis)|\btraining\b|\bpractices?\b/i.test(text)) out.activityLevel = "high";
+  else if (/\bmoderate\b|\bregularly\b|\bjog|\bgym\b|\bruns?\b|\bswims?\b|\bcycles?\b|\bhikes?\b|\bexercises?\b|(?<!light(?:ly)?\s)(?<!high(?:ly)?\s)\bactive\b/i.test(text)) out.activityLevel = "moderate";
+  else if (/\blight(?:ly)?\b|\bwalks?\b|\byoga\b|sometimes\s+exercise/i.test(text)) out.activityLevel = "light";
   else if (/\bno\s+preference\b|\bnormal\b|\btypical\b|\baverage\b/i.test(text)) out.activityLevel = "moderate";
 
   // --- diet pattern --------------------------------------------------------------

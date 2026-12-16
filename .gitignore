@@ -78,3 +78,4 @@ npm-pw-browser.log
 # Root-level session scratch (cookies, CSRF, probe payloads) - never tracked.
 /*.txt
 !/README.txt
+evals/reports/

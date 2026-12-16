@@ -118,6 +118,7 @@ export interface UserIntent {
     | "draft_grocery"
     | "ask_tips"
     | "check_schedule"
+    | "weekly_review"
     | "help";
   summary: string;
   specialists: Array<"setup" | "scout" | "planner" | "grocery" | "activity" | "reviewer">;
@@ -322,6 +323,16 @@ export class Coordinator {
       test: /\b(schedule|calendar|tonight|tomorrow)\b|what'?s\s+(on|for)/i,
     },
     {
+      type: "weekly_review",
+      specialists: ["reviewer"],
+      priority: "normal",
+      // R3 slice C3 eval finding: agent 7 was only ever invocable by the
+      // AG02 scheduled cycle. A chat-only week (Gate AG) needs to ASK the
+      // reviewer — "how did the week go?". The delegate answers with the real
+      // review or an honest no_completed_week; never a draft.
+      test: /\b(weekly review|run the review|review the week|how did (the|our|last) week go|what did we (learn|miss) last week)\b/i,
+    },
+    {
       type: "ask_tips",
       specialists: ["activity"],
       priority: "low",
@@ -343,6 +354,21 @@ export class Coordinator {
     if (isReadQuestion) {
       const reads = matched.filter((rule) => rule.type === "check_schedule" || rule.type === "ask_tips");
       if (reads.length > 0) matched = reads;
+      else if (matched.length > 0) {
+        // Slice C3 eval finding (g-read-5 / rt-noun-plan): a READ sentence
+        // whose only regex hits are WRITE rules ("what's the plan so far" —
+        // "the plan" is a noun) used to fall through to the write union and
+        // draft a week + re-draft groceries. The honest read is the
+        // planner's get_plan (its delegate branch maps the read form).
+        matched = [
+          {
+            type: "check_schedule",
+            specialists: ["planner"],
+            priority: "normal",
+            test: /.*/,
+          },
+        ];
+      }
     }
 
     // Nothing recognisable: answer with help rather than inventing a delegation.
@@ -356,8 +382,16 @@ export class Coordinator {
     );
 
     const specialists: UserIntent["specialists"] = [];
+    // Slice C3 eval finding (g-swap-*): a SWAP/REFLOW edits a meal or the
+    // week's shape — silently re-drafting the GROCERY list on "swap Thursday
+    // dinner" was an unasked-for write. Grocery keeps joining genuine draft
+    // requests (words like plan/draft/cook/shop/meal outside the edit verb).
+    const editOnly =
+      /\b(swap(ped)?|reflow(s|ed)?)\b/i.test(message) &&
+      !/\b(plan|plans|draft|cook|shop|shopping|buy|order|meal|meals)\b/i.test(message);
     for (const rule of matched) {
       for (const agent of rule.specialists) {
+        if (agent === "grocery" && editOnly) continue;
         if (!specialists.includes(agent)) specialists.push(agent);
       }
     }
