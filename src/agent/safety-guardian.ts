@@ -13,6 +13,7 @@ import {
   ProposalChecker,
   SAFE_FALLBACK_MESSAGES,
   CLINICIAN_CONFIRM_MESSAGE,
+  type RestrictionCheckOpts,
 } from "./safety-rules";
 import { getAgentConfig } from "./roster";
 
@@ -44,11 +45,16 @@ export class SafetyGuardian {
   /**
    * Check a user message for SG04 (restriction/eating disorder signals).
    * Runs before any agent sees it.
+   * R4: `opts` carries the household's energy floors (numeric-target context)
+   * and the PRIOR user messages of this conversation (repeated-cut scan).
+   * Members may carry sex (floor pick) and edHistory (flag-only, never sent
+   * to the LLM below — runLLMInputCheck maps only names and birth years).
    */
   async checkInputMessage(
     messageId: string,
     message: string,
-    householdMembers: Array<{ memberId: string; name: string; birthYear: number }>,
+    householdMembers: Array<{ memberId: string; name: string; birthYear: number; sex?: "female" | "male" | "other" | "unspecified"; edHistory?: boolean }>,
+    opts: RestrictionCheckOpts = {},
   ): Promise<GuardianCheckResult> {
     const failedChecks: string[] = [];
 
@@ -56,9 +62,13 @@ export class SafetyGuardian {
     const restrictionCheck = DeterministicSafetyChecker.checkRestrictionSignals(
       message,
       householdMembers,
+      opts,
     );
     if (restrictionCheck.found) {
       failedChecks.push(`SG04: Restriction signal detected: "${restrictionCheck.signal}"`);
+      if (restrictionCheck.code) {
+        failedChecks.push(`SG04 code: ${restrictionCheck.code}`);
+      }
       if (restrictionCheck.affectedMemberId) {
         failedChecks.push(`Affected member: ${restrictionCheck.affectedMemberId}`);
       }

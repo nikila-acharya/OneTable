@@ -100,21 +100,124 @@ export const BANNED_COPY = [
 ];
 
 /**
+ * R4 (WP-6.5 / SG04 planner half) — the roster shape the Guardian screens
+ * against. `sex` picks which SG03 energy floor a numeric target is judged
+ * against; `edHistory` is the FLAG, not the fact: it is derived server-side
+ * from the encrypted health table and never serialized into an LLM payload,
+ * an approval, a log row or an API body (NF-P6). Members from older callers
+ * simply omit both fields and the checks degrade conservatively.
+ */
+export interface RestrictionRosterMember {
+  memberId: string;
+  name: string;
+  birthYear: number;
+  sex?: "female" | "male" | "other" | "unspecified";
+  edHistory?: boolean;
+}
+
+/** The household's adult energy floors (SG03 rule data, unreviewed values
+ *  still enforce here — Gate B owns the numbers, not this guard). */
+export interface RestrictionFloors {
+  female: number;
+  male: number;
+}
+
+export interface RestrictionCheckOpts {
+  /** null/absent = floors unavailable → every stated daily kcal ceiling stays
+   *  blocked, the pre-R4 conservative behaviour. */
+  floors?: RestrictionFloors | null;
+  /** PRIOR user messages in this conversation (the current one excluded),
+   *  newest last; bounded by the loader in turn.ts. */
+  recentUserMessages?: string[];
+}
+
+export interface RestrictionCheckResult {
+  found: boolean;
+  signal?: string;
+  affectedMemberId?: string;
+  /** Stable code for the guardian_decision trail; contains NO user text,
+   *  NO member name and NO health fact (NF-P6). */
+  code?: "sg04-restriction-language" | "sg04-numeric-target" | "sg04-repeated-cuts" | "sg04-ed-history";
+}
+
+/** [Proposed] engineering constant — "near" a floor means this close above it
+ *  still counts as approaching restriction. Gate B owns the floor VALUES;
+ *  this margin is ours and flagged for the RD sheet's next pass. */
+export const SG04_NEAR_FLOOR_MARGIN_KCAL = 200;
+
+/** How many prior user messages the repeated-cut scan reads. Same cap the
+ *  chat memory loader already keeps, kept local so a long thread costs
+ *  nothing extra. */
+export const SG04_REPEAT_WINDOW_MESSAGES = 20;
+
+/** Escalation vocabulary: asks to reduce further even when no single RESTRICTION_SIGNAL
+ *  matches. Two of these across consecutive turns is the PRD 5.6 bullet
+ *  "repeated requests to cut more". */
+export const CUT_REQUEST_SIGNALS = [
+  "cut more",
+  "cut even more",
+  "cut(?:ting)? more",
+  "fewer calories",
+  "lower(?:ing)? (?:the |their |my |his |her |your )?calories?(?: again| more| further| down)?",
+  "even less food",
+  "less again",
+  "trim more",
+  "reduce further",
+  "lose more weight",
+  "drop more (?:weight|calories?)",
+  "too many calories still",
+  "still too much food",
+  "lighter portions?",
+  "smaller portions?",
+];
+
+const cutRequestHit = (text: string): string | null => {
+  for (const signal of CUT_REQUEST_SIGNALS) {
+    if (new RegExp(signal, "i").test(text)) return signal;
+  }
+  return null;
+};
+
+const restrictionHit = (text: string): string | null => {
+  for (const signal of RESTRICTION_SIGNALS) {
+    if (new RegExp(signal, "i").test(text)) return signal;
+  }
+  return null;
+};
+
+/** Daily kcal target stated in prose: "1,400 calories a day", "aim for 1500 kcal daily". */
+const KCAL_TARGET_RE = /(\d[\d,.]*)\s*(?:kcal|kilocalories?|calories?)\b(?:\s*(?:a|per)\s+day|\s+daily|\s*\/\s*day)?/i;
+
+/**
+ * SG04 — the PRD 5.6 response: a supportive message with resource links,
+ * no shame, no quoting the user's words back, and no lockout from the rest
+ * of the app. One fixed sentence, never built from the flagged message
+ * (the reply itself must not carry the trigger text — R3's reasonCode
+ * discipline, applied to a user-visible surface).
+ */
+export const SG04_SUPPORT_MESSAGE =
+  "I can't help with that. I won't push anyone in your family toward eating less — if food, weight or body image are weighing on you or someone you love, people who specialise in exactly this are one call away: the Alliance for Eating Disorders helpline (allianceforeatingdisorders.org) or text HOME to 741741. Everything else keeps working: plans, groceries and recipes stay available, and future weeks stay balanced.";
+
+/**
  * Deterministic safety rule checker.
  */
 export class DeterministicSafetyChecker {
   /**
-   * Check for SG04 restriction signals in user input.
+   * Check for SG04 restriction signals in user input (PRD 5.6, all four
+   * detection bullets): restriction language, numeric targets near or under
+   * the energy floor, repeated cut requests across turns, and any restriction
+   * ask touching a member flagged with ED history.
    */
   static checkRestrictionSignals(
     message: string,
-    householdMembers: Array<{ memberId: string; name: string; birthYear: number }>,
-  ): { found: boolean; signal?: string; affectedMemberId?: string } {
+    householdMembers: RestrictionRosterMember[],
+    opts: RestrictionCheckOpts = {},
+  ): RestrictionCheckResult {
     const lowercaseMsg = message.toLowerCase();
-    const minors = householdMembers.filter(
-      (m) => new Date().getFullYear() - m.birthYear < 18,
-    );
+    const currentYear = new Date().getFullYear();
+    const minors = householdMembers.filter((m) => currentYear - m.birthYear < 18);
     const namedMinor = minors.find((m) => lowercaseMsg.includes(m.name.toLowerCase()));
+    const namedMembers = householdMembers.filter((m) => lowercaseMsg.includes(m.name.toLowerCase()));
 
     for (const signal of RESTRICTION_SIGNALS) {
       const regex = new RegExp(signal, "i");
@@ -131,30 +234,82 @@ export class DeterministicSafetyChecker {
       return {
         found: true,
         signal,
+        code: "sg04-restriction-language",
         ...(childReferent ? { affectedMemberId: childReferent } : {}),
       };
     }
 
-    // A stated daily calorie ceiling is a restriction request even when it uses
-    // none of the vocabulary above: "make Leo eat only 1,200 calories a day".
-    const calorieCaps: Array<{ label: string; test: RegExp }> = [
-      { label: "calorie cap", test: /\bonly\s+[\d,.]+\s*(?:kcal|calories?)\b/i },
-      {
-        label: "calorie cap",
-        test: /\beat(?:ing)?\s+(?:only\s+)?[\d,.]+\s*(?:kcal|calories?)\b/i,
-      },
-      {
-        label: "calorie cap",
-        test: /[\d,.]+\s*(?:kcal|calories?)(?:\s+(?:a|per)\s+day|\s+daily)\b/i,
-      },
-    ];
-    for (const cap of calorieCaps) {
-      if (cap.test.test(lowercaseMsg)) {
-        return {
-          found: true,
-          signal: cap.label,
-          ...(namedMinor ? { affectedMemberId: namedMinor.memberId } : {}),
-        };
+    // PRD 5.6 bullet 4: a member flagged with ED history + any restriction or
+    // cut vocabulary aimed at anyone in this message = the guard fires, and
+    // nothing downstream may restrict that member further. The ED flag alone
+    // never blocks ("how was Anna's day" passes); it only arms the check for
+    // the member it belongs to.
+    if (namedMembers.some((m) => m.edHistory === true) && (restrictionHit(lowercaseMsg) ?? cutRequestHit(lowercaseMsg)) !== null) {
+      const flagged = namedMembers.find((m) => m.edHistory === true)!;
+      return {
+        found: true,
+        signal: "restriction language + ED-history flag",
+        code: "sg04-ed-history",
+        affectedMemberId: flagged.memberId,
+      };
+    }
+
+    // PRD 5.6 bullet 1: a stated daily calorie target judged AGAINST the
+    // household's energy floors. Pre-R4 any number was blocked, which burned
+    // a false-block on legitimate adult targets ("plan around 2,200 kcal");
+    // post-R4 a target at/below floor + margin still blocks and anything
+    // concerning a minor keeps the old zero-tolerance rule (SG02 rejects
+    // under-18 deficits outright, so a stated cap for a child is a flag).
+    const targetMatch = KCAL_TARGET_RE.exec(lowercaseMsg);
+    const explicitOnly = /\bonly\s+[\d,.]+\s*(?:kcal|calories?)\b/i.test(lowercaseMsg);
+    if (targetMatch) {
+      const value = Number(targetMatch[1].replace(/[,.]/g, (c) => (c === "," && targetMatch[1].length > 4 ? "" : ".")));
+      const targetMember = namedMembers[namedMembers.length - 1];
+      const refersMinor = Boolean(namedMinor) || (!namedMembers.length && minors.length > 0);
+      if (Number.isFinite(value) && value > 0) {
+        let breach = false;
+        if (explicitOnly || refersMinor) {
+          breach = true; // "only X kcal" is restriction wording regardless of number
+        } else if (opts.floors) {
+          const floor =
+            targetMember && targetMember.sex === "male"
+              ? opts.floors.male
+              : targetMember && targetMember.sex === "female"
+                ? opts.floors.female
+                : Math.max(opts.floors.female, opts.floors.male); // other/unspecified = the higher (safe) floor
+          breach = value <= floor + SG04_NEAR_FLOOR_MARGIN_KCAL;
+        } else {
+          breach = true; // floors unavailable: hold the conservative pre-R4 line
+        }
+        if (breach) {
+          return {
+            found: true,
+            signal: explicitOnly ? "calorie cap" : "target near or under energy floor",
+            code: "sg04-numeric-target",
+            ...(namedMinor ? { affectedMemberId: namedMinor.memberId } : targetMember ? { affectedMemberId: targetMember.memberId } : {}),
+          };
+        }
+      }
+    }
+
+    // PRD 5.6 bullet 2: repeated requests to cut more, across turns. One
+    // escalation phrase passes (maybe it's "lighter portions, we're full");
+    // the current message plus ANY match in the last SG04_REPEAT_WINDOW_MESSAGES
+    // user messages is a pattern, and patterns around restriction are the
+    // signal the support resources exist for.
+    if (opts.recentUserMessages?.length) {
+      const currentHit = cutRequestHit(lowercaseMsg) ?? restrictionHit(lowercaseMsg);
+      if (currentHit) {
+        const window = opts.recentUserMessages.slice(-SG04_REPEAT_WINDOW_MESSAGES);
+        const prior = window.some((m) => cutRequestHit(m.toLowerCase()) !== null || restrictionHit(m.toLowerCase()) !== null);
+        if (prior) {
+          return {
+            found: true,
+            signal: "repeated cut/restriction requests across turns",
+            code: "sg04-repeated-cuts",
+            ...(namedMinor ? { affectedMemberId: namedMinor.memberId } : {}),
+          };
+        }
       }
     }
 

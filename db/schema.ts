@@ -1214,6 +1214,24 @@ export const groceryList = pgTable(
 
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 
+    /** WP-5.3 (R4) IC01 handoff, MOCK ONLY. Real Instacart calls are gated
+
+     *  behind FEATURE_INSTACART and the owner's approved key (deferred);
+
+     *  instacart_url stores the deterministic mock handoff link the User
+
+     *  opens themselves — the app NEVER places an order (PRD 5.5). */
+
+    instacartUrl: text('instacart_url'),
+
+    instacartSentAt: timestamp('instacart_sent_at', { withTimezone: true }),
+
+    /** The list version the approved handoff was bound to (PRD 5.5 AC: the
+
+     *  tool cannot run without an approval record for THAT list version). */
+
+    instacartVersion: integer('instacart_version'),
+
   },
 
   (t) => [uniqueIndex('grocery_list_plan_version_key').on(t.planId, t.version)],

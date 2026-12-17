@@ -13,14 +13,16 @@ export default function GroceriesPage() {
   const [planStatus, setPlanStatus] = useState<string | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [notice, setNotice] = useState("");
+  const [instacartEnabled, setInstacartEnabled] = useState(false);
 
   const load = useCallback(() => {
     fetch("/api/grocery/current")
       .then(async (res) => {
         if (res.status === 401) return setState("unauthenticated");
         if (!res.ok) return setState("error");
-        const data = (await res.json()) as { view: GroceryView | null };
+        const data = (await res.json()) as { view: GroceryView | null; instacartEnabled?: boolean };
         setView(data.view);
+        setInstacartEnabled(data.instacartEnabled === true);
         setState(data.view ? "ready" : "no-list");
         if (!data.view) {
           const pr = await fetch("/api/plans/current").catch(() => null);
@@ -39,7 +41,7 @@ export default function GroceriesPage() {
     return <main className="ot-groceries-page"><p role="alert">Please sign in to see your groceries.</p><a className="link" href="/onboarding">Go to sign in ›</a></main>;
   if (state === "error")
     return <main className="ot-groceries-page"><p role="alert">We could not load your grocery list just now. Please try again.</p></main>;
-  if (state === "ready" && view) return <main className="ot-groceries-page"><GroceryList view={view} onChanged={load} /></main>;
+  if (state === "ready" && view) return <main className="ot-groceries-page"><GroceryList view={view} onChanged={load} instacartEnabled={instacartEnabled} /></main>;
 
   return (
     <main className="ot-groceries-page">
