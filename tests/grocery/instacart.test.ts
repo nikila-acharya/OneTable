@@ -30,6 +30,7 @@ import {
 } from "../../src/lib/grocery/instacart";
 import { buildTeamRegistry, applyApprovedProposal, TeamError } from "../../src/lib/agents/team";
 import { decideApproval, guardianMembersFor } from "../../src/lib/agents/persistence";
+import { ensureStarterLibrary } from "../helpers/ensure-starter-library";
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 
@@ -68,6 +69,9 @@ describe.skipIf(!hasDb)("WP-5.3 instacart handoff + R4 roster flags (live DB)", 
     const opened = openDb();
     db = opened.db;
     sqlc = opened.sql;
+    // Same as every other live-planning suite: without the starter library the
+    // household pool is too small to plan under the ST-slot-time-cap (R2).
+    await ensureStarterLibrary(opened.sql);
     fetchSpy = vi.spyOn(globalThis, "fetch");
     const [hh] = await db
       .insert(household)
