@@ -29,10 +29,13 @@ import {
   conversationFor,
   finishRun,
   guardianMembersFor,
+  listMessages,
   recordGuardianDecision,
   recordMessage,
   startRun,
 } from "./persistence";
+import { floorsFromSet, loadRuleSet } from "../rules";
+import { SG04_REPEAT_WINDOW_MESSAGES } from "@/agent/safety-rules";
 import {
   findSlotForOutcome,
   householdToday,
@@ -93,6 +96,19 @@ export async function runChatTurn(
   }
 
   const conversationId = await conversationFor(db, householdId);
+  // SG04 repeated-cut scan reads the PRIOR turns (PRD 5.6 "repeated requests
+  // to cut more"); read BEFORE the current message is recorded so the window
+  // never self-matches. Floors come from the same SG03 rule data the planner
+  // enforces (unreviewed Gate B values still guard here).
+  const priorUserMessages = (await listMessages(db, householdId, SG04_REPEAT_WINDOW_MESSAGES + 2))
+    .filter((m) => m.role === "user")
+    .map((m) => m.content);
+  let energyFloors: { female: number; male: number } | null = null;
+  try {
+    energyFloors = floorsFromSet(loadRuleSet());
+  } catch {
+    energyFloors = null; // broken/absent rule set: guard falls back to the conservative pre-R4 line
+  }
   await recordMessage(db, { conversationId, householdId, role: "user", content: message });
 
   const runId = await startRun(db, {
@@ -169,7 +185,10 @@ export async function runChatTurn(
     // an approval card here exactly as it would in the scheduled cycle.
     createTeamDelegate(db, { householdId, runId, autonomy: autonomyOverridesFrom(settings.askFirstTools) }),
   );
-  const response = await coordinator.handleUserRequest(message, members);
+  const response = await coordinator.handleUserRequest(message, members, {
+    floors: energyFloors,
+    recentUserMessages: priorUserMessages,
+  });
   await persistRecords(response.guardianRecords ?? []);
 
   // P-level proposals already exist as approval rows (the registry created

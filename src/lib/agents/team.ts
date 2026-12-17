@@ -42,6 +42,7 @@ import type {
 import { generateWeekPlan, PlanError } from "../planning/firstPlan";
 import { approvePlan, PlanActionError } from "../planning/actions";
 import { draftGroceryList, GroceryError } from "../grocery/service";
+import { instacartEnabled, latestListForHousehold, recordInstacartHandoff } from "../grocery/instacart";
 import { importRecipeFromUrl } from "../recipes/import";
 import { createFetcher } from "../intake/fetcher";
 import { openRouterClient } from "../recipes/openrouter-client";
@@ -238,6 +239,51 @@ export function draftGroceryTool(db: Db, _now: () => Date): ToolImplementation {
   };
 }
 
+/**
+ * send_to_instacart (P, grocery) — WP-5.3 / IC01. The manifest already fixes
+ * this name at P; this implementation honours both PRD 5.5 ACs:
+ *  - flag OFF (FEATURE_INSTACART != "1") -> the handler refuses with
+ *    instacart_disabled and NOTHING else happens (no lookup writes, and the
+ *    mock builder performs no network call even when on);
+ *  - execution only ever runs inside the registry's approved-P replay, which
+ *    re-checks status + household + payload hash; the payload binds listId AND
+ *    the list version at proposal time, and recordInstacartHandoff re-checks
+ *    that the approved version is STILL the current one.
+ * The handler never places an order — it stores a mock handoff link.
+ */
+export function sendToInstacartTool(db: Db, _now: () => Date): ToolImplementation {
+  return {
+    name: "send_to_instacart",
+    level: "P",
+    jsonSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        listId: { type: "string", minLength: 8 },
+        version: { type: "integer", minimum: 1 },
+      },
+      required: ["listId", "version"],
+    } as unknown as JsonSchema,
+    async handler(input, call) {
+      if (!instacartEnabled()) {
+        return { result: { ok: false, code: "instacart_disabled" } };
+      }
+      try {
+        const res = await recordInstacartHandoff(db, call.householdId, {
+          listId: String(input.listId),
+          version: Number(input.version),
+        });
+        return { result: { ok: true, ...res } };
+      } catch (e) {
+        if (e instanceof GroceryError) {
+          return { result: { ok: false, code: e.code, message: e.message } };
+        }
+        throw e;
+      }
+    },
+  };
+}
+
 /** import_recipe_url (A, scout): same fetch + parse pipeline as POST /api/recipes/import. */
 export function importRecipeTool(db: Db, _now: () => Date): ToolImplementation {
   return {
@@ -358,6 +404,9 @@ export function buildTeamRegistry(
   registry.register("planner", proposeSwapTool(db, now));
   registry.register("planner", reflowWeekTool(db, now));
   registry.register("grocery", draftGroceryTool(db, now));
+  // R4 / WP-5.3: the IC01 handoff, P-level like the manifest fixes it; the
+  // mock refuses unless FEATURE_INSTACART=1 (and never reaches the network).
+  registry.register("grocery", sendToInstacartTool(db, now));
   registry.register("scout", importRecipeTool(db, now));
   // R3 slice B (WP-4.7): the scout's read side — the box answer to
   // "find something with okra", household rows plus the shared library.
@@ -425,6 +474,11 @@ function executedSummary(tool: string, r: Record<string, unknown>): { summary: s
   if (tool === "draft_grocery_list") {
     return {
       summary: `Grocery list drafted: ${String(r.items ?? 0)} items (version ${String(r.version ?? 1)}). See the Groceries tab.`,
+    };
+  }
+  if (tool === "send_to_instacart") {
+    return {
+      summary: `Approved handoff ready: your grocery list (version ${String(r.version ?? 1)}) is waiting for you at ${String(r.url ?? "")} — a mock link for now; you always check out on Instacart yourself.`,
     };
   }
   if (tool === "import_recipe_url") {
@@ -544,6 +598,9 @@ const APPLY_TOOL_AGENT: Record<string, AgentId> = {
   draft_plan: "planner",
   propose_swap: "planner",
   draft_grocery_list: "grocery",
+  // R4 / WP-5.3: the approved handoff replays through this same card flow;
+  // the handler re-checks FEATURE_INSTACART and the current list version.
+  send_to_instacart: "grocery",
   import_recipe_url: "scout",
   // reflow_week is NOT here on purpose: its card is applied by
   // applyReflowDraft (the /api/approvals/[id]/apply route falls back to that
@@ -668,8 +725,23 @@ export function createTeamDelegate(
         }
         return toDelegationResult(task, "draft_plan", await registry.call("planner", "draft_plan", {}, call));
       }
-      case "grocery":
+      case "grocery": {
+        // R4 / WP-5.3: "send the groceries to instacart" routes the P-level
+        // handoff (approval card first, mock link on apply); anything else
+        // keeps drafting the list. With the flag OFF the refusal is honest at
+        // chat time — no approval card is ever raised for a dead feature.
+        if (/\b(instacart|order the groceries|send the list|send the groceries|send it to instacart)\b/i.test(task.description)) {
+          if (!instacartEnabled()) return refused(task, "instacart_disabled");
+          const current = await latestListForHousehold(db, ctx.householdId);
+          if (!current) return refused(task, "no_grocery_list");
+          return toDelegationResult(
+            { ...task, inputs: current },
+            "send_to_instacart",
+            await registry.call("grocery", "send_to_instacart", current, call),
+          );
+        }
         return toDelegationResult(task, "draft_grocery_list", await registry.call("grocery", "draft_grocery_list", {}, call));
+      }
       case "scout": {
         const url = extractUrl(task.description);
         if (url) {

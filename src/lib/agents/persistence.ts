@@ -18,7 +18,9 @@ import {
   approval,
   guardianDecision,
   member,
+  memberHealth,
 } from "../../../db/schema";
+import { decryptHealth } from "../../../db/crypto";
 import type { Db } from "../db";
 import type { ActionLogEntry, AgentRole, ApprovalCard, RunMode } from "@/agent/runtime";
 import { revertUpdateScoringWeights, revertWriteMemory } from "./reviewer-tools";
@@ -390,19 +392,37 @@ export async function listMessages(
 
 /** The household roster in the shape the Guardian's under-18 rules read.
  *  birthYm is "YYYY-MM"; only the year is needed here and it never leaves
- *  the server-side check (SG04 uses it to find children, nothing else). */
+ *  the server-side check (SG04 uses it to find children, nothing else).
+ *  R4 adds two flag columns for the remaining SG04 bullets: `sex` picks the
+ *  SG03 floor a numeric target is judged against (plaintext member column,
+ *  not a health fact), and `edHistory` is derived here from the ENCRYPTED
+ *  conditions blob and returned as a boolean ONLY — the condition list,
+ *  measurements and allergies never leave this function (NF-P6: the guard
+ *  may know a member has a flag; the payload/log/LLM layers may not know
+ *  what it is). */
 export async function guardianMembersFor(
   db: Db,
   householdId: string,
-): Promise<Array<{ memberId: string; name: string; birthYear: number }>> {
+): Promise<Array<{ memberId: string; name: string; birthYear: number; sex: "female" | "male" | "other" | "unspecified"; edHistory: boolean }>> {
   const rows = await db
-    .select({ id: member.id, name: member.name, birthYm: member.birthYm })
+    .select({
+      id: member.id,
+      name: member.name,
+      birthYm: member.birthYm,
+      sex: member.sex,
+      dataEnc: memberHealth.dataEnc,
+    })
     .from(member)
+    .leftJoin(memberHealth, eq(memberHealth.memberId, member.id))
     .where(eq(member.householdId, householdId));
   return rows.map((r) => ({
     memberId: r.id,
     name: r.name,
     birthYear: Number(r.birthYm.slice(0, 4)) || new Date().getUTCFullYear(),
+    sex: r.sex,
+    edHistory: r.dataEnc
+      ? decryptHealth(r.dataEnc).conditions.includes("eating-disorder history")
+      : false,
   }));
 }
 

@@ -68,6 +68,9 @@ export interface GroceryView {
   groups: Array<{ aisle: GroceryAisle; items: GroceryItemView[] }>;
   itemCount: number;
   shoppingCount: number;
+  /** R4 / IC01: the mock Instacart handoff once approved+sent (never an
+   *  order — the User opens the link and checks out themselves). */
+  handoff: { url: string; sentAt: string; version: number } | null;
 }
 
 async function resolvePlan(
@@ -259,6 +262,14 @@ export async function currentGroceryView(db: Db, householdId: string): Promise<G
       groups,
       itemCount: views.length,
       shoppingCount: views.filter((v) => !v.pantrySkip).length,
+      handoff:
+        list.instacartUrl && list.instacartSentAt
+          ? {
+              url: list.instacartUrl,
+              sentAt: list.instacartSentAt.toISOString(),
+              version: list.instacartVersion ?? list.version,
+            }
+          : null,
     };
   }
   return null;

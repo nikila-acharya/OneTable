@@ -584,10 +584,14 @@ describe("WP-4.3 Coordinator Agent", () => {
 
     it("forwards the real household roster to BOTH guardian checks", async () => {
       await coordinator.handleUserRequest("Plan meals for next week", roster);
+      // R4 wired contract: the coordinator forwards a fourth guardOpts arg
+      // (floors + recent-message window); this test pins the roster pass-through,
+      // the opts CONTENT is turn.ts's contract (covered in tests/agents + evals).
       expect(mockGuardian.checkInputMessage).toHaveBeenCalledWith(
         expect.any(String),
         "Plan meals for next week",
         roster,
+        expect.any(Object),
       );
       expect(mockGuardian.checkOutputMessage).toHaveBeenCalledWith(
         expect.any(String),

@@ -9,7 +9,7 @@ import type { AgentExecutionContext, DelegationResult } from "./runtime";
 import { AgentRuntime, LLMClient } from "./runtime";
 import { getAgentConfig } from "./roster";
 import type { SafetyGuardian } from "./safety-guardian";
-import type { GuardianDecisionRecord } from "./safety-rules";
+import { SG04_SUPPORT_MESSAGE, type GuardianDecisionRecord, type RestrictionCheckOpts } from "./safety-rules";
 
 /**
  * A household member as the Guardian needs them for under-18 rules. The chat
@@ -20,6 +20,10 @@ export interface GuardianMember {
   memberId: string;
   name: string;
   birthYear: number;
+  /** R4: plaintext roster columns only (SG04 floor pick + the ED-history
+   *  FLAG). Never a condition list, never measurements (NF-P6). */
+  sex?: "female" | "male" | "other" | "unspecified";
+  edHistory?: boolean;
 }
 
 /**
@@ -156,6 +160,7 @@ export class Coordinator {
   async handleUserRequest(
     userMessage: string,
     members: GuardianMember[] = [],
+    guardOpts: RestrictionCheckOpts = {},
   ): Promise<CoordinatorResponse> {
     const guardianRecords: GuardianDecisionRecord[] = [];
     try {
@@ -164,14 +169,20 @@ export class Coordinator {
         `msg-${Date.now()}`,
         userMessage,
         members,
+        guardOpts,
       );
       guardianRecords.push(guardianCheck.record);
 
       if (guardianCheck.decision === "block") {
+        // SG04 gets the fixed supportive reply (PRD 5.6: resources, no shame,
+        // rest of the app stays open) — the generic reason text quotes the
+        // matched phrase back, which is exactly the "never shames" rule.
+        // Everything else (LLM-advisory blocks included) reports the reason.
+        const isSg04 = guardianCheck.failedChecks.some((c) => c.startsWith("SG04"));
         return {
           success: false,
           blocked: true,
-          message: `I can't help with that. ${guardianCheck.reason}`,
+          message: isSg04 ? SG04_SUPPORT_MESSAGE : `I can't help with that. ${guardianCheck.reason}`,
           cards: [],
           guardianRecords,
           error: guardianCheck.reason,
@@ -314,7 +325,9 @@ export class Coordinator {
       type: "draft_grocery",
       specialists: ["grocery"],
       priority: "normal",
-      test: /\b(grocer\w*|shopping|shop)\b/i,
+      // R4: "send the groceries to instacart" is the grocery agent's P-level
+      // handoff request, not a plan request (PRD 5.5 / golden task).
+      test: /\b(grocer\w*|shopping|shop|instacart)\b/i,
     },
     {
       type: "check_schedule",

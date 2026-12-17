@@ -73,6 +73,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/plans/current` | GET | yes |
 | `/api/grocery/current` | GET | yes |
 | `/api/grocery/draft` | POST | yes |
+| `/api/grocery/send` | POST | yes |
 | `/api/grocery/tick` | POST | yes |
 | `/api/plans/slots/[slotId]/alternates` | POST | yes |
 | `/api/plans/slots/[slotId]/swap` | POST | yes |
@@ -239,6 +240,20 @@ draft_grocery_list with a `grocery_list` undo payload. 409
 
 Body `{itemId, pantrySkip: boolean}`. The user's "already have it" checkbox —
 never ticked by an agent (PRD §7). 404 for foreign/unknown items.
+
+## POST /api/grocery/send
+
+Body `{listId?}` (default: newest list). Raises the WP-5.3 Instacart HANDOFF
+approval card through the registry's two-phase P flow for
+`{listId, version}` — nothing is sent and NO network call to Instacart ever
+happens from this route; the handoff is a deterministic MOCK link built on
+apply (real API keys are deferred to the owner). Gated behind
+`FEATURE_INSTACART=1`: flag off → 501 `instacart_disabled`, no approval row.
+On success 202 `{approvalId, listId, version}`; the Inbox apply then re-checks
+the flag AND that the approved version is still the household's current list
+(a re-draft invalidates it) and records `{instacartUrl, instacartSentAt,
+instacartVersion}` on the list — the app never places an order (PRD §5.5).
+404 foreign list, 409 `no_grocery_list`.
 
 ## POST /api/plans/actions/[actionId]/undo
 
