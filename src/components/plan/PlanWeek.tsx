@@ -8,6 +8,7 @@
  * docs/SPRINT-48H.md S2).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { FLOOR_BANNER_COPY } from "@/lib/nutrition/floor-copy";
 
 export interface PlanSlotView {
@@ -218,6 +219,17 @@ export function PlanWeek({ plan, onChanged }: { plan: PlanView; onChanged?: () =
                 </div>
                 <div className="ot-plan-slot-btns">
                   {s.locked && <span className="ot-status ot-status--neutral">locked</span>}
+                  {s.recipeId && (
+                    /* WP-5.4: straight into cook mode for THIS slot — the
+                       recipe page reads ?slot and offers "mark as cooked". */
+                    <Link
+                      className="ot-linkbtn"
+                      aria-label={`Cook ${s.mealType} on ${date}`}
+                      href={`/recipes/${s.recipeId}?slot=${s.slotId}&date=${s.date}&meal=${s.mealType}`}
+                    >
+                      Cook
+                    </Link>
+                  )}
                   <button type="button" aria-label={`${s.locked ? "Unlock" : "Lock"} ${s.mealType} on ${date}`} disabled={busy}
                     onClick={() => void run(s.locked ? "Meal unlocked." : "Meal locked — it now survives rerolls.", () => postJson(`/api/plans/slots/${s.slotId}/lock`, { locked: !s.locked }))}>
                     {s.locked ? "Unlock" : "Lock"}
