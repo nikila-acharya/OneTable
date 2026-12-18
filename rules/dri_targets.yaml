@@ -39,8 +39,8 @@ rules:
       name: NASEM Dietary Reference Intakes for Energy (2023), Appendix M — United States, normal-weight rows, EER (kcal/d)
       url: https://www.nationalacademies.org/read/26818/chapter/24
     confidence: Certain
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
 dri_targets:
   source:

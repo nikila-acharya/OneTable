@@ -339,18 +339,21 @@ describe("WP-3.7 G2 — SG02/SG03: targets come from the cited DRI table, never 
       expect(opts!.targetEnergyKcal, `gen ${g} (child household=${hasChild}) got a deficit`).toBe(exp.mean);
     }
     expect(rejected, "floor rejections should be exercised somewhere").toBeGreaterThanOrEqual(0);
-    // The honesty markers stay visible in the rule set until Gate B signs:
+    // Gate B signed the VALUES 2026-12-17; the structural invariants stay honest:
     const summary = ruleSetSummary(RULE_SET);
     expect((summary.declaredPending as string[])).toContain("SG02-no-deficit-under-18");
     const sg02 = RULE_SET.rules.find((r) => r.id === "SG02-no-deficit-under-18")!;
-    expect(sg02.reviewed_by).toBeNull();
-    // WP-3.3 PRD marker: floors are enforced but reviewed:false (banner active).
+    expect(sg02.reviewed_by).toBe("nka");
+    // WP-3.3 PRD marker: floors enforced AND signed since Gate B (banner retired).
     expect((summary.enforced as string[])).toContain("SG03-adult-floor-female");
     expect((summary.unreviewed as string[])).toEqual(
-      expect.arrayContaining(["SG03-adult-floor-female", "SG03-adult-floor-male"]),
+      expect.arrayContaining(["PR02-allergen-hard-exclusion", "RE03-no-invented-nutrition"]),
     );
+    expect((summary.unreviewed as string[])).not.toContain("SG03-adult-floor-female");
+    expect((summary.unreviewed as string[])).not.toContain("PB-breakfast-under-400");
     const floorsRaw = fs.readFileSync(path.resolve("rules/energy_floors.yaml"), "utf8");
-    expect((floorsRaw.match(/^ {4}reviewed: false$/gm) ?? []).length).toBe(2);
+    expect((floorsRaw.match(/^ {4}reviewed: false\r?$/gm) ?? []).length).toBe(0);
+    expect((floorsRaw.match(/^ {4}reviewed: true\r?$/gm) ?? []).length).toBe(2);
   }, 180_000);
 });
 

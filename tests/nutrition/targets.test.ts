@@ -66,7 +66,7 @@ describe("WP-3.2 DRI target calculator (cited data, not code)", () => {
     const rule = set.rules.find((r) => r.id === "DR01-dri-energy-targets");
     expect(rule, "DR01 must ship alongside the table (CI source gate)").toBeDefined();
     expect(rule!.source.url).toBe(data.source.url);
-    expect(rule!.reviewed_by).toBeNull(); // Gate B owns the sign-off; never flipped by an agent
+    expect(rule!.reviewed_by).toBe("nka"); // Gate B SIGNED 2026-12-17 (owner RD sheet; flips only follow signed verdicts)
   });
 });
 
@@ -107,12 +107,12 @@ describe("SG02 — the calculator raises an error if asked for a deficit under 1
 });
 
 describe("SG03 — adult energy floors enforced, placeholders marked (PRD 5.4)", () => {
-  it("floors load from the YAML: 1200/1500, enforced, reviewed:false -> banner flag", () => {
+  it("floors load from the YAML: 1200/1500, enforced, Gate B signed -> no banner flag", () => {
     const floors = floorsFromSet(loadRuleSet());
     expect(floors).not.toBeNull();
     expect(floors!.female).toBe(1200);
     expect(floors!.male).toBe(1500);
-    expect(floors!.reviewed).toBe(false); // until the Gate B sheet is signed
+    expect(floors!.reviewed).toBe(true); // nka, 2026-12-17 — banner copy retired
   });
 
   it("a household target below the strictest adult floor REFUSES", () => {
@@ -127,7 +127,7 @@ describe("SG03 — adult energy floors enforced, placeholders marked (PRD 5.4)",
       expect(e).toBeInstanceOf(EnergyFloorError);
       expect((e as EnergyFloorError).floorKcal).toBe(1500);
       expect((e as EnergyFloorError).proposedTarget).toBe(1477);
-      expect((e as Error).message).toContain(FLOOR_BANNER_COPY); // honest: placeholder in force
+      expect((e as Error).message).not.toContain(FLOOR_BANNER_COPY); // signed floors: refuse WITHOUT the placeholder banner
     }
   });
 
