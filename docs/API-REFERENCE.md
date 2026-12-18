@@ -60,6 +60,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
 | `/api/consent` | GET, POST | no |
+| `/api/cron/nudges` | GET | yes |
 | `/api/cron/weekly-plan` | GET | yes |
 | `/api/health` | GET | yes |
 | `/api/household` | GET, DELETE | yes |
@@ -309,6 +310,33 @@ double-apply (accept_plan is idempotent by service design). 200
 `{actionId, changed, keptLocked}` / `{tool, result}`; 404 `not_found`
 (foreign/unknown id); 409 `not_approved` / `already_applied` /
 `empty_day`.
+
+## GET /api/cron/nudges
+
+The AG03 event/nudge trigger (R5 slice E1 / WP-6.2). Vercel Cron calls it
+hourly (vercel.json); for every **unpaused** household the scan schedules
+due events and delivers pending nudges. Scheduling rules live in
+`src/lib/agents/nudges.ts`; quiet hours and the per-day cap come from the
+household's live AG06 settings (`household_agent_settings`), evaluated at
+SEND time — a nudge lined up before the family changed its quiet hours still
+honors the new values. Triggers: spoilage window (purchase date × the cited
+`rules/shelf_life.yaml`), weekly activity check-in outstanding (once per
+week), import review backlog (once per local day). Every delivered nudge is
+an `agent_run` with `mode='event'`, passes the Guardian output check, and
+lands as an assistant message in the household's chat thread. Not a
+household user endpoint — auth is the Vercel CRON_SECRET bearer convention.
+
+| Status | When |
+| --- | --- |
+| 200 | scan done: `{ok, households, scheduled, deduped, sent, deferredQuiet, deferredCap, skipped}` (per-household failures count as zeros and retry on the next hour) |
+| 401 | missing or wrong bearer token |
+| 503 | `cron_not_configured` — CRON_SECRET unset; the endpoint is never open by default |
+
+Idempotent per event: `nudge.dedupe_key` is unique, so a double-fired scan
+schedules nothing twice. An unsent nudge older than 3 days is marked
+`skipped` — its moment (spoil window, that check-in week) has passed and
+late advice is not advice. The meal-skipped/moved AG03 event is NOT here:
+it drafts its reflow card at the WP-6.1 check-off seam.
 
 ## GET /api/cron/weekly-plan
 

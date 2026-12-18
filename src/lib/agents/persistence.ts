@@ -19,6 +19,7 @@ import {
   guardianDecision,
   member,
   memberHealth,
+  nudge as nudgeTable,
 } from "../../../db/schema";
 import { decryptHealth } from "../../../db/crypto";
 import type { Db } from "../db";
@@ -274,6 +275,20 @@ async function revertToolState(
   }
   if (action.tool === "update_scoring_weights") {
     return revertUpdateScoringWeights(db, householdId, action.runId, action.undoPayload);
+  }
+  if (action.tool === "schedule_nudge") {
+    // WP-6.2: undo means "the household must never receive it". A PENDING
+    // row is deleted outright; a SENT one already reached the chat, and
+    // faking its removal would corrupt the thread vs the action log —
+    // refuse, and the inbox surfaces the honest outcome.
+    const payload = action.undoPayload as { nudgeId?: unknown } | null;
+    const id = typeof payload?.nudgeId === "string" ? payload.nudgeId : "";
+    if (!id) return false;
+    const deleted = await db
+      .delete(nudgeTable)
+      .where(and(eq(nudgeTable.id, id), eq(nudgeTable.householdId, householdId), eq(nudgeTable.status, "pending")))
+      .returning({ id: nudgeTable.id });
+    return deleted.length > 0;
   }
   return true;
 }

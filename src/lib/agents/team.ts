@@ -20,6 +20,7 @@ import { and, desc, eq } from "drizzle-orm";
 import {
   agentAction,
   approval as approvalTable,
+  household as householdTable,
   plan as planTable,
 } from "../../../db/schema";
 import type { Db } from "../db";
@@ -56,6 +57,7 @@ import { scoutSearchToolImplementations, extractRecipeQuery } from "./scout-sear
 import { runSetupTurn } from "./setup-agent";
 import { proposeSwapTool, reflowWeekTool } from "./plan-action-tools";
 import { resolveDayWord, resolveMealWord } from "./schedule-time";
+import { NUDGE_TYPES, scheduleNudge, type NudgeType } from "./nudges";
 import { currentWeekPlanView } from "../planning/actions";
 import { householdToday } from "../tracking/outcome";
 
@@ -379,6 +381,77 @@ export function getPlanTool(db: Db, _now: () => Date): ToolImplementation {
   };
 }
 
+/**
+ * schedule_nudge (A, grocery roster — WP-6.2 / AG03). Lets the agent line up
+ * a proactive nudge; it CANNOT author the text: every nudge copy is the
+ * engine's fixed template (deterministic, auditable, Guardian-screened at
+ * send). scheduled_for is a FLOOR, clamped out of quiet hours here, and the
+ * delivery pass re-checks quiet hours + the daily cap against the household's
+ * LIVE settings — scheduling during quiet hours is legal, sending is not.
+ * Undo deletes the row while pending; once sent, the revert refuses (the
+ * household already read it — pretending otherwise would fake the log).
+ */
+export function scheduleNudgeTool(db: Db, now: () => Date): ToolImplementation {
+  return {
+    name: "schedule_nudge",
+    level: "A",
+    jsonSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        nudge_type: { type: "string", enum: [...NUDGE_TYPES] },
+        scheduled_for: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["nudge_type"],
+    },
+    async handler(input, call) {
+      const t = String(input.nudge_type ?? "");
+      if (!(NUDGE_TYPES as readonly string[]).includes(t)) {
+        return { result: { ok: false, code: "bad_nudge_type" } };
+      }
+      const [hh] = await db
+        .select({ timezone: householdTable.timezone })
+        .from(householdTable)
+        .where(eq(householdTable.id, call.householdId));
+      if (!hh) return { result: { ok: false, code: "household_not_found" } };
+      const tz = hh.timezone ?? "UTC";
+      const settings = await loadAgentSettings(db, call.householdId);
+      const at = now();
+      let earliest = at;
+      if (input.scheduled_for !== undefined) {
+        if (typeof input.scheduled_for !== "string") return { result: { ok: false, code: "bad_scheduled_for" } };
+        const p = Date.parse(input.scheduled_for);
+        if (!Number.isFinite(p)) return { result: { ok: false, code: "bad_scheduled_for" } };
+        earliest = new Date(Math.max(p, at.getTime()));
+      }
+      const note = typeof input.reason === "string" ? input.reason.slice(0, 160) : "";
+      const res = await scheduleNudge(db, {
+        householdId: call.householdId,
+        tz,
+        quiet: { startMinute: settings.quietStartMinute, endMinute: settings.quietEndMinute },
+        type: t as NudgeType,
+        reason: { kind: "tool", note },
+        dedupeKey: `tool:${t}:${call.runId}`,
+        at,
+        earliest,
+      });
+      if (res.outcome === "deduped") {
+        return { result: { ok: true, deduped: true, scheduledFor: res.scheduledFor.toISOString() } };
+      }
+      return {
+        result: {
+          ok: true,
+          nudgeId: res.id,
+          scheduledFor: res.scheduledFor.toISOString(),
+          quietClamped: res.scheduledFor.getTime() > earliest.getTime(),
+        },
+        undoPayload: res.id ? { nudgeId: res.id } : null,
+      };
+    },
+  };
+}
+
 /** Build the household's registry with the tools the live services back today.
  *  R3 adds the specialist agents (setup/reviewer/etc.) on top of this seam.
  *  `autonomy` (AG06, slice C2): the household's stored A -> P demotions, read
@@ -407,6 +480,11 @@ export function buildTeamRegistry(
   // R4 / WP-5.3: the IC01 handoff, P-level like the manifest fixes it; the
   // mock refuses unless FEATURE_INSTACART=1 (and never reaches the network).
   registry.register("grocery", sendToInstacartTool(db, now));
+  // R5 / WP-6.2: the AG03 proactive-nudge scheduler. Copy is engine-owned;
+  // quiet hours + daily cap are enforced at send time, not by this tool's
+  // goodwill (see nudges.ts). The activity agent gets the same registration
+  // when WP-6.3/6.4 wires it (E2).
+  registry.register("grocery", scheduleNudgeTool(db, now));
   registry.register("scout", importRecipeTool(db, now));
   // R3 slice B (WP-4.7): the scout's read side — the box answer to
   // "find something with okra", household rows plus the shared library.
@@ -598,6 +676,10 @@ const APPLY_TOOL_AGENT: Record<string, AgentId> = {
   draft_plan: "planner",
   propose_swap: "planner",
   draft_grocery_list: "grocery",
+  // R5 / WP-6.2: an AG06-demoted schedule_nudge card must be appliable; the
+  // replay writes the row through the same quiet-clamped path (the team-eval
+  // loop that caught the draft_plan gap is the reason this line exists).
+  schedule_nudge: "grocery",
   // R4 / WP-5.3: the approved handoff replays through this same card flow;
   // the handler re-checks FEATURE_INSTACART and the current list version.
   send_to_instacart: "grocery",

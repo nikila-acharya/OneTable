@@ -1,0 +1,381 @@
+# WP-6.2 / AG03 — shelf-life table for spoilage nudges.
+#
+# NOT planner rules: the planner band/cap selectors pick `PB-`/`ST-` ids only,
+# and every entry here is `enforced: false` for the planner pass record. This
+# file is the data the nudge scan reads ("perishable ingredient near spoiling,
+# based on purchase date plus a shelf-life table", PRD AG03).
+#
+# Values are the LOWER bound of the USDA refrigeration charts at 40 °F, counted
+# from the purchase date (the chart's own convention). Lower bound = the nudge
+# lands while the food is still inside the safe window, never after it.
+# FoodKeeper/FSIS ranges assume typical household handling; nothing here is a
+# medical claim — the nudge copy points at the recipe box, not at health.
+#
+# CI (scripts/ci/check-rule-sources.mjs) enforces source.name + source.url on
+# every row, same as the planner files.
+#
+# Matching is deterministic: the file ORDER is the priority (earlier wins), a
+# row matches when any `match` pattern hits and no `exclude` pattern hits.
+# Patterns are plain lowercase substrings matched against the grocery item's
+# `food` text — deliberately simple so a human can audit every row.
+
+rules:
+  - id: SL-leftovers-prepared
+    description: Cooked meat/poultry/fish leftovers, casseroles, soups, stews, store-prepared salads — use within 3-4 days (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: leftovers }
+    params: { refrigerated_days_min: 3, refrigerated_days_max: 4 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - leftover
+      - cooked
+      - rotisserie
+      - casserole
+      - soup
+      - stew
+      - takeout
+      - take-out
+      - potato salad
+      - pasta salad
+      - chicken salad
+      - tuna salad
+      - deli salad
+    exclude:
+      - canned
+      - tin of
+      - carton
+      - Tetra
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (cooked meat/poultry/fish leftovers 3-4 days; deli salads 3-5 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-ground-meat
+    description: Ground beef, turkey, veal, pork, lamb and stew meat — cook or freeze within 1-2 days (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: ground-meat }
+    params: { refrigerated_days_min: 1, refrigerated_days_max: 2 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - ground beef
+      - ground turkey
+      - ground chicken
+      - ground pork
+      - ground lamb
+      - ground veal
+      - stew meat
+      - burger patties
+      - meatballs
+    exclude:
+      - frozen
+      - cooked
+      - vegetarian
+      - plant-based
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (ground meat, ground poultry, stew meat: 1-2 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-poultry-fresh
+    description: Fresh chicken or turkey, whole or pieces — cook or freeze within 1-2 days (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: poultry }
+    params: { refrigerated_days_min: 1, refrigerated_days_max: 2 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - chicken
+      - turkey
+      - poultry
+      - duck
+      - drumstick
+      - wings
+      - thigh
+    exclude:
+      - canned
+      - smoked
+      - deli
+      - frozen
+      - nugget
+      - patty
+      - veggie
+      - plant-based
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (fresh poultry, whole or parts: 1-2 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-fish-fresh
+    description: Fresh fish and shellfish — cook or freeze within 1-2 days (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: fish }
+    params: { refrigerated_days_min: 1, refrigerated_days_max: 2 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - salmon
+      - cod
+      - tilapia
+      - halibut
+      - trout
+      - snapper
+      - sea bass
+      - mackerel
+      - sardine
+      - tuna
+      - shrimp
+      - prawn
+      - scallop
+      - mussel
+      - clam
+      - oyster
+      - squid
+      - crab
+      - lobster
+      - seafood
+      - fish fillet
+    exclude:
+      - canned
+      - tinned
+      - smoked
+      - imitation
+      - frozen
+      - cooked
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (fresh fish and shellfish: 1-2 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-fresh-steaks
+    description: Fresh beef, veal, lamb, pork steaks/chops/roasts — cook within 3-5 days (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: fresh-steaks }
+    params: { refrigerated_days_min: 3, refrigerated_days_max: 5 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - steak
+      - chops
+      - roast
+      - ribs
+      - beef
+      - pork
+      - lamb
+      - veal
+    exclude:
+      - corned
+      - cured
+      - jerky
+      - bacon
+      - ground
+      - cooked
+      - frozen
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (fresh meat steaks, chops, roasts: 3-5 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-deli-slices
+    description: Opened luncheon/deli meats and sliced ham — 3-5 days (USDA cold storage chart, opened-package values)
+    type: soft
+    applies_to: { shelf_life: deli }
+    params: { refrigerated_days_min: 3, refrigerated_days_max: 5 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - deli meat
+      - luncheon
+      - cold cuts
+      - bologna
+      - sliced turkey
+      - sliced ham
+      - ham slices
+      - turkey slices
+    exclude:
+      - vegetarian
+      - plant-based
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (luncheon meats, opened package: 3-5 days)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-bacon-hotdogs
+    description: Bacon 7 days; opened hot dogs about 1 week (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: bacon-hotdogs }
+    params: { refrigerated_days_min: 7, refrigerated_days_max: 7 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - bacon
+      - hot dog
+      - hotdog
+      - frankfurter
+    exclude:
+      - vegetarian
+      - turkey bacon
+      - plant-based
+      - frozen
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (bacon 7 days; hot dogs, opened, about 1 week)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-milk-cream
+    description: Fluid milk and cream products — about 7 days refrigerated (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: milk }
+    params: { refrigerated_days_min: 7, refrigerated_days_max: 7 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - milk
+      - heavy cream
+      - half and half
+      - buttermilk
+    exclude:
+      - canned
+      - condensed
+      - evaporated
+      - powdered
+      - coconut milk
+      - almond milk
+      - oat milk
+      - soy milk
+      - chocolate milk
+      - milkshake
+      - creamer
+    source:
+      name: "USDA — cold storage chart, Cooking for Groups p.27 (milk 7 days; buttermilk 1-2 weeks)"
+      url: https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/Cooking_for_Groups.pdf
+
+  - id: SL-cultured-dairy
+    description: Yogurt, kefir, sour cream — 7-14 days; nudged at the lower bound (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: cultured }
+    params: { refrigerated_days_min: 7, refrigerated_days_max: 14 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - yogurt
+      - yoghurt
+      - kefir
+      - sour cream
+      - creme fraiche
+    exclude:
+      - frozen
+      - cup
+    source:
+      name: "USDA — cold storage chart, Cooking for Groups p.27 (yogurt 7-14 days; sour cream 7-14 days)"
+      url: https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/Cooking_for_Groups.pdf
+
+  - id: SL-cheese-soft
+    description: Soft cheeses (brie, ricotta, cottage, cream cheese, mozzarella, feta) — about 1 week (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: cheese-soft }
+    params: { refrigerated_days_min: 7, refrigerated_days_max: 7 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - brie
+      - camembert
+      - ricotta
+      - cottage cheese
+      - cream cheese
+      - mozzarella
+      - feta
+      - goat cheese
+      - queso
+      - mascarpone
+    exclude:
+      - shredded
+      - frozen
+    source:
+      name: "USDA — cold storage chart, Cooking for Groups p.27 (soft cheese about 1 week; cottage/ricotta 1 week; cream cheese 2 weeks)"
+      url: https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/Cooking_for_Groups.pdf
+
+  - id: SL-cheese-hard
+    description: Hard cheese once opened (cheddar, parmesan, gouda, swiss) — 3-4 weeks; nudged at the lower bound (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: cheese-hard }
+    params: { refrigerated_days_min: 21, refrigerated_days_max: 28 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - cheddar
+      - parmesan
+      - gouda
+      - swiss cheese
+      - provolone
+      - pecorino
+      - gruyere
+    exclude:
+      - shredded
+      - grated
+      - frozen
+    source:
+      name: "USDA — cold storage chart, Cooking for Groups p.27 (hard cheese, opened, 3-4 weeks)"
+      url: https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/Cooking_for_Groups.pdf
+
+  - id: SL-eggs-shell
+    description: Fresh shell eggs — 3-5 weeks refrigerated; nudged at the lower bound (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: eggs }
+    params: { refrigerated_days_min: 21, refrigerated_days_max: 35 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - egg
+      - eggs
+    exclude:
+      - eggplant
+      - noodle
+      - nog
+      - carton
+      - cooked
+    source:
+      name: "USDA FSIS — Refrigeration & Food Safety, cold storage chart (fresh eggs in shell: 3-5 weeks)"
+      url: https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/refrigeration
+
+  - id: SL-butter
+    description: Butter — 1-3 months refrigerated; nudged at the lower bound (USDA cold storage chart)
+    type: soft
+    applies_to: { shelf_life: butter }
+    params: { refrigerated_days_min: 30, refrigerated_days_max: 90 }
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    match:
+      - butter
+    exclude:
+      - peanut butter
+      - almond butter
+      - cashew butter
+      - seed butter
+      - apple butter
+      - buttermilk
+      - margarine
+      - ghee
+    source:
+      name: "USDA — cold storage chart, Cooking for Groups p.27 (butter 1-3 months)"
+      url: https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/Cooking_for_Groups.pdf
