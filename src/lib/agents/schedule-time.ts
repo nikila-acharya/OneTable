@@ -113,6 +113,55 @@ export function occurrenceDue(now: Date, occ: Occurrence | null, windowMs: numbe
   return age >= 0 && age <= windowMs;
 }
 
+/** Minutes (0..1439) on the household's wall clock at `instant`. */
+export function localMinuteOfDay(instant: Date, tz: string): number {
+  const local = new Date(instant.getTime() + tzOffsetMs(tz, instant));
+  return local.getUTCHours() * 60 + local.getUTCMinutes();
+}
+
+/**
+ * AG03 quiet hours: true when `minute` of household-local time is inside the
+ * quiet window. The window is [start, end) walking forward through midnight,
+ * so the PRD default 21:00–07:00 is `start=1260, end=420`. The documented
+ * contract (r5-nudges.test pins every branch): start == end means NO quiet
+ * window (a zero-length span, not a whole day); start < end is same-day.
+ */
+export function isQuietMinute(
+  minute: number,
+  quiet: { startMinute: number; endMinute: number },
+): boolean {
+  const { startMinute: s, endMinute: e } = quiet;
+  if (s === e) return false;
+  if (s < e) return minute >= s && minute < e;
+  return minute >= s || minute < e;
+}
+
+/**
+ * Push `at` to the household's next waking instant. Outside quiet hours it is
+ * returned untouched; inside them it becomes the quiet-END boundary on the
+ * correct local day (today when the window ends later the same morning,
+ * tomorrow when the window has just wrapped past midnight). DST-safe: the
+ * local wall time is converted through zonedWallToUtc's two-pass probe.
+ */
+export function nextAwakeInstant(
+  tz: string,
+  quiet: { startMinute: number; endMinute: number },
+  at: Date,
+): Date {
+  if (!isQuietMinute(localMinuteOfDay(at, tz), quiet)) return at;
+  const today = zonedTodayIso(at, tz);
+  const minute = localMinuteOfDay(at, tz);
+  // If the local clock is BEFORE the wake boundary, today's boundary is
+  // still ahead (covers both the 00:xx half of a wrapped 21:00–07:00 window
+  // and a same-day 01:00–02:00 window). On/after it, the household wakes
+  // tomorrow (covers the 21:00+ half of the wrap).
+  const wakesToday = minute < quiet.endMinute;
+  const wakeDay = wakesToday ? today : addDaysIso(today, 1);
+  const hour = Math.floor(quiet.endMinute / 60);
+  const min = quiet.endMinute % 60;
+  return zonedWallToUtc(tz, wakeDay, hour, min);
+}
+
 const DAY_INDEX: Record<string, number> = {
   sunday: 0,
   monday: 1,

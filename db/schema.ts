@@ -284,6 +284,9 @@ export const messageRole = pgEnum('message_role', [
 
 export const tipOrigin = pgEnum('tip_origin', ['clinical', 'pool']);
 
+/** WP-6.2 (R5): nudge lifecycle — pending -> sent | skipped (stale/dropped). */
+export const nudgeStatus = pgEnum('nudge_status', ['pending', 'sent', 'skipped']);
+
 export const prefKind = pgEnum('pref_kind', ['like', 'dislike']);
 
 export const activityCheckinStatus = pgEnum('activity_checkin_status', [
@@ -1662,6 +1665,16 @@ export const memoryEntry = pgTable(
 
 
 
+/**
+ * WP-6.2 / AG03 (R5) — the nudge engine state. PRD 10.3 keeps this minimal:
+ * household, type, scheduled_for, sent_at. The columns added by migration
+ * 0015 carry what an unattended scan needs to be idempotent and auditable:
+ * `status` (pending -> sent|skipped), `reason` (machine-readable detail of
+ * WHY this nudge exists: item id, rule id, week start — never health values,
+ * NF-P6), `dedupe_key` (one row per event; a double-fired scan writes
+ * nothing) and `created_at` (stale window: an unsent nudge older than
+ * NUDGE_STALE_DAYS is skipped, not delivered late).
+ */
 export const nudge = pgTable(
 
   'nudge',
@@ -1678,13 +1691,29 @@ export const nudge = pgTable(
 
     type: text('type').notNull(),
 
+    status: nudgeStatus('status').notNull().default('pending'),
+
+    reason: text('reason'),
+
+    dedupeKey: text('dedupe_key'),
+
     scheduledFor: timestamp('scheduled_for', { withTimezone: true }).notNull(),
 
     sentAt: timestamp('sent_at', { withTimezone: true }),
 
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+
   },
 
-  (t) => [index('nudge_due_idx').on(t.householdId, t.scheduledFor)],
+  (t) => [
+
+    index('nudge_due_idx').on(t.householdId, t.scheduledFor),
+
+    uniqueIndex('nudge_dedupe_ux').on(t.dedupeKey),
+
+    index('nudge_pending_idx').on(t.status, t.scheduledFor),
+
+  ],
 
 );
 
