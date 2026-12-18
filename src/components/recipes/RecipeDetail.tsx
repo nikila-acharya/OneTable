@@ -8,7 +8,7 @@
  */
 import { useState } from "react";
 import Link from "next/link";
-import { CookMode } from "./CookMode";
+import { CookMode, type CookSlot } from "./CookMode";
 import { scaleIngredients } from "@/lib/recipes/scale";
 import type { RecipeScaledIngredient, RecipeStepView } from "@/lib/recipes/detail";
 
@@ -29,10 +29,11 @@ export interface DetailView {
   nutrition?: Record<string, number> | null;
 }
 
-export function RecipeDetail({ recipe }: { recipe: DetailView }) {
+export function RecipeDetail({ recipe, cook = null }: { recipe: DetailView; cook?: CookSlot | null }) {
   const base = recipe.yieldServings && recipe.yieldServings > 0 ? recipe.yieldServings : null;
   const [servings, setServings] = useState<number>(base ?? 1);
-  const [cooking, setCooking] = useState(false);
+  // Arrived from a plan slot's Cook link → straight into cook mode (WP-5.4).
+  const [cooking, setCooking] = useState<boolean>(Boolean(cook));
 
   const times = [
     recipe.prepMinutes ? `${recipe.prepMinutes} min prep` : null,
@@ -97,7 +98,7 @@ export function RecipeDetail({ recipe }: { recipe: DetailView }) {
         </p>
       )}
       {cooking ? (
-        <CookMode steps={methodSteps} />
+        <CookMode steps={methodSteps} ingredients={recipe.ingredients} cook={cook} />
       ) : (
         <ol>{methodSteps.map((s, n) => <li key={n}>{s.text}</li>)}</ol>
       )}

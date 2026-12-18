@@ -28,16 +28,24 @@ import {
 } from "../../../db/schema";
 import type { Db } from "../db";
 import {
+  aisleFor,
   GROCERY_AISLES,
   formatLine,
   mergeGroceryLines,
+  parseIngredient,
   type GroceryAisle,
   type GroceryLine,
   type PlannedRecipeInput,
   type RawIngredientInput,
 } from "./merge";
 
-export type GroceryErrorCode = "no_plan" | "plan_not_accepted" | "empty_list" | "not_found";
+export type GroceryErrorCode =
+  | "no_plan"
+  | "plan_not_accepted"
+  | "empty_list"
+  | "not_found"
+  | "no_list"
+  | "empty_selection";
 
 export class GroceryError extends Error {
   readonly code: GroceryErrorCode;
@@ -292,4 +300,117 @@ export async function setPantryTick(
   if (!found) throw new GroceryError("not_found", "no such grocery item for this household");
   await db.update(groceryItem).set({ pantrySkip }).where(eq(groceryItem.id, itemId));
   return { ok: true };
+}
+
+/* ------------------------------------------------- WP-5.4 missing items */
+
+/** The list the Groceries tab is showing: newest version of the newest
+ *  ACCEPTED plan that has one. Null when there is nothing to append to —
+ *  mirrors currentGroceryView's resolution so the two never disagree. */
+async function resolveCurrentList(
+  db: Db,
+  householdId: string,
+): Promise<{ listId: string; version: number } | null> {
+  const plans = await db
+    .select({ id: planTable.id, status: planTable.status })
+    .from(planTable)
+    .where(eq(planTable.householdId, householdId))
+    .orderBy(desc(planTable.weekStart));
+  for (const p of plans) {
+    if (p.status !== "accepted") continue;
+    const [list] = await db
+      .select({ id: groceryList.id, version: groceryList.version })
+      .from(groceryList)
+      .where(eq(groceryList.planId, p.id))
+      .orderBy(desc(groceryList.version))
+      .limit(1);
+    if (list) return { listId: list.id, version: list.version };
+  }
+  return null;
+}
+
+/** How many raw lines one call may add — the UI taps per-recipe lines, so 25
+ *  is generous; it keeps a scripted call from flooding a list. */
+export const MISSING_ITEMS_MAX = 25;
+
+export interface MissingItemsResult {
+  listId: string;
+  version: number;
+  /** genuinely new rows on the list */
+  added: number;
+  /** already on the list but the User had ticked "we have this" — unticked */
+  restored: number;
+  /** already on the shopping list (or purchased): nothing done */
+  already: number;
+}
+
+/**
+ * WP-5.4 "Add missing items to groceries": the cook taps ingredient lines that
+ * ran out mid-recipe; they land on the CURRENT grocery list. A user-UI write
+ * like the pantry tick — no agent, no approval card, no new version (the list
+ * is the household's own working copy). Lines are parsed with the SAME
+ * deterministic parser the merge uses, so a tapped "2 cups milk" matches the
+ * drafted "milk" row instead of duplicating it (claim-once per call, keyed
+ * case-insensitively on the parsed food). A match the user had ticked as
+ * "we have this" is un-ticked — they just told us it ran out; that IS the
+ * signal, and silently dropping it would ignore the cook. Purchased rows are
+ * left alone.
+ */
+export async function addMissingItems(
+  db: Db,
+  householdId: string,
+  lines: string[],
+): Promise<MissingItemsResult> {
+  if (!Array.isArray(lines)) throw new GroceryError("empty_selection", "items must be a list of ingredient lines");
+  const cleaned = lines
+    .map((l) => (typeof l === "string" ? l.trim() : ""))
+    .filter((l) => l.length > 0)
+    .slice(0, MISSING_ITEMS_MAX);
+  if (!cleaned.length) throw new GroceryError("empty_selection", "nothing to add — no ingredient line was selected");
+
+  const list = await resolveCurrentList(db, householdId);
+  if (!list) {
+    throw new GroceryError("no_list", "there is no grocery list yet — approve the week and draft the list first");
+  }
+
+  const existing = await db.select().from(groceryItem).where(eq(groceryItem.listId, list.listId));
+  const byFood = new Map<string, typeof groceryItem.$inferSelect[]>();
+  for (const it of existing) {
+    const key = it.food.trim().toLowerCase();
+    byFood.set(key, [...(byFood.get(key) ?? []), it]);
+  }
+
+  let added = 0;
+  let restored = 0;
+  let already = 0;
+  const seen = new Set<string>();
+  const inserts: Array<typeof groceryItem.$inferInsert> = [];
+  for (const line of cleaned) {
+    const { qty, unit, food } = parseIngredient(line);
+    const key = (food ?? "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue; // claim-once: repeats in one tap add one row
+    seen.add(key);
+    const matches = byFood.get(key);
+    if (matches?.length) {
+      already += 1;
+      for (const m of matches) {
+        if (m.pantrySkip && m.purchasedAt === null) {
+          await db.update(groceryItem).set({ pantrySkip: false }).where(eq(groceryItem.id, m.id));
+          restored += 1;
+        }
+      }
+      continue;
+    }
+    // Match draftGroceryList's storage shapes: numeric column wants its wire form.
+    inserts.push({
+      listId: list.listId,
+      food: key || line,
+      qty: qty === null ? null : String(qty),
+      unit,
+      aisle: aisleFor(key || line),
+    });
+    added += 1;
+  }
+  if (inserts.length) await db.insert(groceryItem).values(inserts);
+  return { listId: list.listId, version: list.version, added, restored, already };
 }

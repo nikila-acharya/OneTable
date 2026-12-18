@@ -73,6 +73,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/plans/current` | GET | yes |
 | `/api/grocery/current` | GET | yes |
 | `/api/grocery/draft` | POST | yes |
+| `/api/grocery/missing` | POST | yes |
 | `/api/grocery/send` | POST | yes |
 | `/api/grocery/tick` | POST | yes |
 | `/api/plans/slots/[slotId]/alternates` | POST | yes |
@@ -240,6 +241,19 @@ draft_grocery_list with a `grocery_list` undo payload. 409
 
 Body `{itemId, pantrySkip: boolean}`. The user's "already have it" checkbox —
 never ticked by an agent (PRD §7). 404 for foreign/unknown items.
+
+## POST /api/grocery/missing
+
+Body `{items: string[]}` — 1–25 raw ingredient lines the cook tapped as run-out
+in cook mode (WP-5.4 "add missing items to groceries"). A USER-UI write onto
+the household's CURRENT grocery list, like the pantry tick: no agent tool, no
+approval card, no version bump. Lines are parsed with the same deterministic
+parser as the merge, deduped claim-once per call against the list's existing
+foods; a ticked "we have this" row is un-ticked (running out overrides the
+guess), a purchased row is left alone. 200
+`{listId, version, added, restored, already}`; 400 shape/over-cap; 409
+`no_list` (no approved week drafted into a list yet) or `empty_selection`;
+401 without a session.
 
 ## POST /api/grocery/send
 

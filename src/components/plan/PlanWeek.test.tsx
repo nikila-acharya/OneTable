@@ -131,3 +131,19 @@ describe("PlanWeek", () => {
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
   });
 });
+
+describe("cook link (WP-5.4 RX01)", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("a filled slot links into cook mode for THAT slot", () => {
+    render(<PlanWeek plan={PLAN} />);
+    const dinner = screen.getByRole("link", { name: "Cook dinner on 2026-11-30" });
+    expect(dinner.getAttribute("href")).toBe("/recipes/r2?slot=s2&date=2026-11-30&meal=dinner");
+    expect(screen.getByRole("link", { name: "Cook breakfast on 2026-11-30" })).toBeTruthy();
+  });
+
+  it("an empty slot offers no cook link", () => {
+    render(<PlanWeek plan={{ ...PLAN, slots: [{ ...PLAN.slots[0]!, recipeId: null, title: "" }] }} />);
+    expect(screen.queryByRole("link", { name: /Cook breakfast/ })).toBeNull();
+  });
+});

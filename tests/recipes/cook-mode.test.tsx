@@ -5,9 +5,10 @@
  * must still render exactly as before.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { RecipeDetail, type DetailView } from "../../src/components/recipes/RecipeDetail";
+import { CookMode } from "../../src/components/recipes/CookMode";
 
 const RECIPE: DetailView = {
   title: "Lentil Dal",
@@ -114,4 +115,149 @@ it("the recipe screen has no serious or critical axe violations (§16.7)", async
   fireEvent.click(screen.getByRole("button", { name: "Start cooking" }));
   const results = await axe(container);
   expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+});
+
+/* ---------------------------------------------------------------- WP-5.4 */
+
+const COOK = { slotId: "s1", date: "2026-12-02", mealType: "dinner" };
+
+type Call = { url: string; body: unknown };
+function stubFetch(json: (url: string) => { status: number; body: unknown }) {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const res = json(url);
+      return Promise.resolve(new Response(JSON.stringify(res.body), { status: res.status }));
+    }),
+  );
+  return calls;
+}
+
+describe("wake lock while cooking (WP-5.4 RX01)", () => {
+  let requests: ReturnType<typeof vi.fn>;
+  let release: ReturnType<typeof vi.fn>;
+
+  function installWakeLock(opts?: { reject?: boolean }) {
+    release = vi.fn(async () => {});
+    requests = vi.fn(async () => {
+      if (opts?.reject) throw new Error("NotAllowedError");
+      return { release };
+    });
+    Object.defineProperty(window.navigator, "wakeLock", { value: { request: requests }, configurable: true });
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window.navigator, "wakeLock");
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the screen lock when cook mode mounts and releases when it exits", async () => {
+    installWakeLock();
+    const { unmount } = render(<CookMode steps={RECIPE.method!} />);
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
+    expect(requests).toHaveBeenCalledWith("screen");
+    unmount();
+    await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+  });
+
+  it("re-arms the lock when the tab becomes visible again (browsers drop it on hide)", async () => {
+    installWakeLock();
+    render(<CookMode steps={RECIPE.method!} />);
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
+  });
+
+  it("cooking is identical when the API is absent — the lock is a convenience", async () => {
+    render(<CookMode steps={RECIPE.method!} />);
+    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
+    // jsdom without wakeLock must not throw anywhere in the effect.
+    cleanup();
+
+    installWakeLock({ reject: true });
+    render(<CookMode steps={RECIPE.method!} />);
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
+  });
+});
+
+describe("mark-as-cooked hand-off (WP-5.4)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("arriving from a plan slot's Cook link starts cook mode and offers the hand-off", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { actionId: "a1" } }));
+    render(<RecipeDetail recipe={RECIPE} cook={COOK} />);
+    const region = screen.getByLabelText("Cook mode"); // NO "Start cooking" click
+    fireEvent.click(within(region).getByRole("button", { name: "Mark as cooked" }));
+    expect((await screen.findByTestId("cooked-confirm")).textContent).toContain("Marked dinner on 2026-12-02 as cooked.");
+    const post = calls.find((c) => c.url.includes("/api/plans/slots/s1/outcome"));
+    expect(post?.body).toEqual({ outcome: "cooked" });
+    // the same action stays undoable through the shared undo route — the hand-off
+    // posts exactly the WP-6.1 body, nothing bespoke.
+    expect(within(region).queryByRole("button", { name: "Mark as cooked" })).toBeNull();
+  });
+
+  it("cooking from the recipe box (no slot) shows NO hand-off button", () => {
+    render(<RecipeDetail recipe={RECIPE} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start cooking" }));
+    expect(screen.queryByRole("button", { name: "Mark as cooked" })).toBeNull();
+  });
+
+  it("a refused record is honest and retryable", async () => {
+    stubFetch(() => ({ status: 404, body: { message: "no such slot for this household" } }));
+    render(<RecipeDetail recipe={RECIPE} cook={COOK} />);
+    fireEvent.click(screen.getByRole("button", { name: "Mark as cooked" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("no such slot for this household");
+    expect(screen.getByRole("button", { name: "Mark as cooked" })).toBeTruthy();
+  });
+});
+
+describe("add missing items to groceries (WP-5.4 RX01)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hidden when the recipe has no ingredient lines", () => {
+    render(<CookMode steps={RECIPE.method!} />);
+    expect(screen.queryByText("Missing something?")).toBeNull();
+  });
+
+  it("taps run-out lines and posts the raw text to the grocery seam", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { listId: "l", version: 1, added: 1, restored: 0, already: 0 } }));
+    render(<CookMode steps={RECIPE.method!} ingredients={RECIPE.ingredients} />);
+    const salt = screen.getByRole("checkbox", { name: "a pinch of salt" });
+    fireEvent.click(salt);
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 missing to groceries" }));
+    expect((await screen.findByTestId("grocery-confirm")).textContent).toContain("Added 1 item to your grocery list.");
+    const post = calls.find((c) => c.url.includes("/api/grocery/missing"));
+    expect(post?.body).toEqual({ items: ["a pinch of salt"] });
+    // selection clears after a recorded success — a re-tap would re-post
+    expect((screen.getByRole("checkbox", { name: "a pinch of salt" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("names restores and already-on-list counts, not just 'added'", async () => {
+    stubFetch(() => ({ status: 200, body: { listId: "l", version: 1, added: 0, restored: 2, already: 1 } }));
+    render(<CookMode steps={RECIPE.method!} ingredients={RECIPE.ingredients} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "200 g lentils" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "a pinch of salt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 missing to groceries" }));
+    expect((await screen.findByTestId("grocery-confirm")).textContent).toContain('put back 2 you had ticked as "at home"; 1 were already on the list.');
+  });
+
+  it("no grocery list yet (409) keeps the selection and says why", async () => {
+    stubFetch(() => ({ status: 409, body: { message: "there is no grocery list yet — approve the week and draft the list first" } }));
+    render(<CookMode steps={RECIPE.method!} ingredients={RECIPE.ingredients} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "200 g lentils" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 missing to groceries" }));
+    expect((await screen.findByTestId("grocery-confirm")).textContent).toContain("there is no grocery list yet");
+    expect((screen.getByRole("checkbox", { name: "200 g lentils" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("the completed cook mode (hand-off + missing items) is axe-clean (§16.7)", async () => {
+    stubFetch(() => ({ status: 200, body: { actionId: "a1" } }));
+    const { container } = render(<RecipeDetail recipe={RECIPE} cook={COOK} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "200 g lentils" }));
+    const results = await axe(container);
+    expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+  });
 });

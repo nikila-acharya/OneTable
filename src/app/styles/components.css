@@ -133,3 +133,8 @@
 .ot-cook-timer { display: flex; align-items: center; gap: 10px; }
 .ot-cook-timer [role="timer"] { font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 600; color: var(--primary-strong, #14532d); }
 .ot-cook-nav { display: flex; justify-content: space-between; gap: 8px; }
+.ot-cook-handoff { border-top: 1px solid var(--ot-border, #e5e7eb); padding-top: 10px; }
+.ot-cook-missing { border-top: 1px solid var(--ot-border, #e5e7eb); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ot-cook-missing h3 { margin: 0; font-size: 0.95rem; }
+.ot-cook-missing-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.ot-cook-missing-list label { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; }
