@@ -81,7 +81,7 @@ describe.skipIf(!hasDb)("R2 planning against the live rule set", () => {
     expect(prefs.targetEnergyKcal, "DRI mean of member EERs").toBe(expectedMean);
     // WP-3.3: strictest adult floor (male 1500 placeholder) recorded, unreviewed.
     expect(prefs.floorKcal).toBe(1500);
-    expect(prefs.floorsReviewed).toBe(false);
+    expect(prefs.floorsReviewed).toBe(true); // Gate B signed 12-17
 
     // ST-slot-time-cap: every persisted slot respects its minute budget.
     const slots = await db.select().from(planSlot).where(eq(planSlot.planId, res.planId));
@@ -109,7 +109,7 @@ describe.skipIf(!hasDb)("R2 planning against the live rule set", () => {
     expect(view!.totals!.days.length).toBe(7);
     expect(view!.totals!.targetKcal).toBe(expectedMean);
     expect(view!.totals!.floorKcal).toBe(1500);
-    expect(view!.totals!.floorsReviewed).toBe(false);
+    expect(view!.totals!.floorsReviewed).toBe(true);
     expect(view!.totals!.avgDailyKcal).toBeGreaterThan(0);
 
     // MP02: swap alternates never exceed the slot cap either.
@@ -127,7 +127,7 @@ describe.skipIf(!hasDb)("R2 planning against the live rule set", () => {
     // mean (1923+1051)/2 = 1487 < male floor 1500 -> honest refusal, not a silent clamp.
     await expect(generateWeekPlan(db, hh, NOW)).rejects.toMatchObject({
       code: "planner_refused",
-      message: expect.stringMatching(/SG03[\s\S]*1500[\s\S]*pending dietitian review/),
+      message: expect.stringMatching(/SG03[\s\S]*1500/), // Gate B signed 12-17: banner text retired with reviewed_by
     });
   });
 

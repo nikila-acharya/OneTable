@@ -31,10 +31,13 @@ describe("gate-b-sheet.mjs", () => {
     expect(sheet).toContain("breakfast_max_minutes");
   });
 
-  it("shows all placeholder rows as PENDING, never pre-signed", () => {
-    expect(sheet).toContain("☐ pending");
-    expect(sheet).not.toMatch(/\|\s*signed [^|]+\|/); // no review-state column entry claims a signer
-    expect(sheet).toContain("Generated 2026-12-16");
+  it("Gate B SIGNED 2026-12-17: value rows carry the signer; structural invariants stay pending", () => {
+    expect(sheet).toContain("signed nka");
+    expect(sheet).toContain("☐ pending"); // allergen/no-repeat/tags/no-invented: not RD value calls
+    for (const id of ["PR02-allergen-hard-exclusion", "RE03-no-invented-nutrition", "PB-no-same-day-repeat"]) {
+      const line = sheet.split("\n").find((l) => l.includes("`" + id + "`")) ?? "";
+      expect(line, id + " must not claim an RD signer").not.toMatch(/signed/);
+    }
   });
 
   it("lists the engineering choices riding on Gate B", () => {

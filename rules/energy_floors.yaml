@@ -21,14 +21,14 @@ rules:
     type: hard
     check: plan.target_energy_kcal >= 1200
     params: { floor_kcal: 1200 }
-    reviewed: false
+    reviewed: true
     enforced: true
     source:
       name: NIH/NIDDK Guiding Principles — diet plans "should supply 1,200 to 1,500 kcal/day for women" (lower bound adopted as SG03 placeholder; Gate B owns the final value)
       url: https://niddk.nih.gov/-/media/Files/Health-Information/Health-Professionals/Diabetes/health-care-professionals/Guiding-Principles.pdf
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
   - id: SG03-adult-floor-male
     description: Adult male daily energy floor — placeholder anchored to the NIH/NIDDK published general-guidance minimum (1,500), pending Gate B RD review
@@ -36,11 +36,11 @@ rules:
     type: hard
     check: plan.target_energy_kcal >= 1500
     params: { floor_kcal: 1500 }
-    reviewed: false
+    reviewed: true
     enforced: true
     source:
       name: NIH/NIDDK Guiding Principles — diet plans "and 1,500 to 1,800 kcal/day for men" (lower bound adopted as SG03 placeholder; Gate B owns the final value)
       url: https://niddk.nih.gov/-/media/Files/Health-Information/Health-Professionals/Diabetes/health-care-professionals/Guiding-Principles.pdf
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"

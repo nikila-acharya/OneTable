@@ -2,7 +2,9 @@
 # CI (scripts/ci/check-rule-sources.mjs) fails if any rule lacks source.name + source.url.
 # `enforced: false` is an honest marker: the rule is declared but no code path
 # enforces it yet; pass records list enforced rules and pending rules separately.
-# reviewed_by stays null until the Gate B dietitian review (PRD 13.3 / M7).
+# Gate B SIGNED 2026-12-17 (owner RD, sheet verdicts: values ok; structural rules
+# below repeat/tags/allergen/no-invented-nutrition stay reviewed_by null - they are
+# engineering invariants, not RD value calls).
 #
 # Band semantics: min_inclusive is a floor included in the band;
 # max_exclusive is a ceiling excluded from it. Changing a number here changes
@@ -20,8 +22,8 @@ rules:
       name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
       url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
   - id: PB-lunch-250-to-450
     description: Lunch dishes land in the 250-450 kcal band per serving
@@ -34,8 +36,8 @@ rules:
       name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
       url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
   - id: PB-dinner-over-300
     description: Dinner dishes are at least 300 kcal per serving
@@ -48,8 +50,8 @@ rules:
       name: OneTable ADR-124 — meal slots respect declared meal types (owner-reviewed band values, PRD 16.1)
       url: https://github.com/nikila-acharya/OneTable/blob/main/docs/decisions/124-meal-slots-respect-declared-types-and-no-same-day-repeats.md
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
   - id: PB-no-same-day-repeat
     description: No identical dish twice in one calendar day; a full repeat only when a band has nothing else
@@ -100,8 +102,8 @@ rules:
       name: American Academy of Pediatrics, Clinical Practice Guideline for Obesity (2023)
       url: https://doi.org/10.1542/peds.2022-060640
     confidence: Likely
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
 
   - id: RE03-no-invented-nutrition
     description: A recipe without a nutrition roll-up is excluded (no_nutrients) rather than given estimated calories (ADR-014, ADR-121)
@@ -134,5 +136,5 @@ rules:
       name: OneTable PRD 5.1 — family needs (weeknight meals in under 30 minutes, quick breakfasts)
       url: https://github.com/nikila-acharya/OneTable/blob/main/docs/PRD.md
     confidence: Proposed
-    reviewed_by: null
-    reviewed_on: null
+    reviewed_by: "nka"
+    reviewed_on: "2026-12-17"
