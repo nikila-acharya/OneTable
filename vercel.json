@@ -6,7 +6,7 @@
     },
     {
       "path": "/api/cron/nudges",
-      "schedule": "10 * * * *"
+      "schedule": "45 15 * * *"
     }
   ]
 }

@@ -2,8 +2,11 @@
  * GET /api/cron/nudges — the AG03 trigger (R5 slice E1 / WP-6.2).
  *
  * The transport for the nudge scan, same convention as /api/cron/weekly-plan:
- * Vercel Cron calls it hourly (vercel.json); the queue-less equivalent of the
- * PRD's pg-boss event job in this deployment. For every unpaused household
+ * Vercel Cron calls it once daily (vercel.json — Vercel Hobby caps cron
+ * granularity at one fire per day; the scan is idempotent and transport-
+ * agnostic, so pointing a VPS worker at hourly is a config change, not a
+ * code change); the queue-less equivalent of the PRD's pg-boss event job in
+ * this deployment. For every unpaused household
  * the scan (src/lib/agents/nudges.ts):
  *  1. schedules whatever AG03 events are due (spoilage window, weekly
  *     check-in outstanding, import review backlog) — dedupe-keyed, so a
