@@ -43,6 +43,21 @@ beforeEach(() => {
           ],
         });
       }
+      // R5 slice E2 rides in on the same page: answer the activity loader with
+      // an empty-but-valid shape so the PV03 assertions stay in the ready state.
+      if (url === "/api/household/activity") {
+        return json({
+          weekStart: "2026-12-14",
+          members: [],
+          tips: [],
+          hiddenPoolCount: 0,
+          guidance: {
+            adult: { minutesMin: 150, minutesMax: 300, strengthDaysMin: 2, source: "HHS PAG" },
+            child: { minutesPerDay: 60, source: "HHS PAG" },
+            under6: { guidance: "Be active throughout the day.", source: "HHS PAG" },
+          },
+        });
+      }
       if (method === "DELETE") return json({ deleted: true });
       return json({ name: "Test Household", timezone: "UTC", members: 2 });
     }),
@@ -76,6 +91,19 @@ describe("Settings page (PV03)", () => {
       vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
         if (init?.method === "DELETE") {
           return { ok: false, status: 400, json: async () => ({ error: "confirmation_mismatch" }) } as unknown as Response;
+        }
+        if (String(input) === "/api/household/activity") {
+          return json({
+            weekStart: "2026-12-14",
+            members: [],
+            tips: [],
+            hiddenPoolCount: 0,
+            guidance: {
+              adult: { minutesMin: 150, minutesMax: 300, strengthDaysMin: 2, source: "HHS PAG" },
+              child: { minutesPerDay: 60, source: "HHS PAG" },
+              under6: { guidance: "Be active throughout the day.", source: "HHS PAG" },
+            },
+          });
         }
         return json({ name: "H", timezone: "UTC", members: 1 });
       }),

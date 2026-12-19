@@ -1,0 +1,76 @@
+# WP-6.3 / EX01 — activity guideline bands (HHS, opt-in targets).
+#
+# NOT planner rules: the planner band/cap selectors pick `PB-`/`ST-` ids only,
+# and every entry here is `enforced: false` for the planner pass record. This
+# file is the data the Activity & Tips agent and the Household settings read
+# when proposing an opt-in activity goal (PRD 5.6 EX01: "Source: Physical
+# Activity Guidelines for Americans, 2nd ed. [Certain]").
+#
+# Bands are the guideline ranges themselves, stated as bounds so the service
+# validates any chosen target INSIDE the band (opt-in chooses; the code never
+# invents a number, never shows calorie-burn estimates, and never puts a
+# numeric target on a child under 6 — PRD: "no numeric target in MVP").
+#
+# CI (scripts/ci/check-rule-sources.mjs) enforces source.name + source.url on
+# every row, same as the planner and shelf-life files.
+
+rules:
+  - id: EX-adult-band
+    description: Adults — 150-300 minutes a week of moderate activity, plus muscle-strengthening on 2 or more days a week (HHS Physical Activity Guidelines for Americans, 2nd ed.)
+    type: soft
+    applies_to: { age_band: adult }
+    params:
+      minutes_per_week_min: 150
+      minutes_per_week_max: 300
+      strength_days_min: 2
+      strength_days_max: 7
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    source:
+      name: "U.S. HHS — Physical Activity Guidelines for Americans, 2nd ed., Key Guidelines for Adults (Ch. 2)"
+      url: https://www.physicalactivityguidelines.gov
+
+  - id: EX-adult-any-amount
+    description: Adults — some physical activity is better than none; more is better still; movement of any length counts toward the weekly total (HHS 2nd ed. removed the 10-minute bout rule)
+    type: soft
+    applies_to: { age_band: adult }
+    params: {}
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    source:
+      name: "U.S. HHS — Physical Activity Guidelines for Americans, 2nd ed., Movement of any length counts"
+      url: https://www.physicalactivityguidelines.gov
+
+  - id: EX-child-band
+    description: Ages 6-17 — about 60 minutes of activity a day, most of it aerobic, plus vigorous and muscle/bone-strengthening on 3 or more days a week (HHS Physical Activity Guidelines for Americans, 2nd ed.)
+    type: soft
+    applies_to: { age_band: child }
+    params:
+      minutes_per_day: 60
+      days_per_week_min: 6
+      days_per_week_max: 7
+    enforced: false
+    confidence: Certain
+    reviewed_by: null
+    reviewed_on: null
+    source:
+      name: "U.S. HHS — Physical Activity Guidelines for Americans, 2nd ed., Key Guidelines for Ages 6-17 (Ch. 2)"
+      url: https://www.physicalactivityguidelines.gov
+
+  - id: EX-under6-guidance
+    description: Preschoolers (under 6) — active throughout the day; growth and play, no numeric target in this product. Stated guidance only (PRD 5.6 EX01 marks the no-number choice [Proposed]).
+    type: soft
+    applies_to: { age_band: under6 }
+    params:
+      numeric_target: 0
+    enforced: false
+    confidence: Proposed
+    reviewed_by: null
+    reviewed_on: null
+    source:
+      name: "U.S. HHS — Physical Activity Guidelines for Americans, 2nd ed., Preschool-Aged Children (Ch. 2); AAP HealthyChildren movement play guidance"
+      url: https://www.physicalactivityguidelines.gov

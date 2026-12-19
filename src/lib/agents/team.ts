@@ -52,12 +52,16 @@ import { reviewerToolImplementations } from "./reviewer-tools";
 import { autonomyOverridesFrom, loadAgentSettings } from "./settings";
 import { analyzeLastCompletedWeek } from "./review";
 import { hasEquivalentMemory } from "./memory";
-import { registerMemberTools } from "../members/tools";
+import { registerMemberTools, memberToolImplementations } from "../members/tools";
 import { scoutSearchToolImplementations, extractRecipeQuery } from "./scout-search";
 import { runSetupTurn } from "./setup-agent";
 import { proposeSwapTool, reflowWeekTool } from "./plan-action-tools";
 import { resolveDayWord, resolveMealWord } from "./schedule-time";
 import { NUDGE_TYPES, scheduleNudge, type NudgeType } from "./nudges";
+import { activityToolImplementations, householdTimezone } from "./activity-tools";
+import { householdActivityState, loadActivityGuidelines, parseCheckinStatus } from "../activity/service";
+import type { VisibleTip } from "../activity/tips";
+import { tipCopyLine } from "../activity/tips";
 import { currentWeekPlanView } from "../planning/actions";
 import { householdToday } from "../tracking/outcome";
 
@@ -485,6 +489,15 @@ export function buildTeamRegistry(
   // goodwill (see nudges.ts). The activity agent gets the same registration
   // when WP-6.3/6.4 wires it (E2).
   registry.register("grocery", scheduleNudgeTool(db, now));
+  // R5 slice E2 (WP-6.3/WP-6.4): agent 6 — HHS-band goals (EX01), weekly
+  // check-ins (EX02), sourced tips (HT01) with the hide-only pool filter
+  // (HT02). The roster (agent/roster.ts) fixes the five names; the registry
+  // refuses to register anything else, so activity gets schedule_nudge and
+  // get_member_summary from the SAME shipped implementations, not copies.
+  for (const tool of activityToolImplementations(db, now)) registry.register("activity", tool);
+  registry.register("activity", scheduleNudgeTool(db, now));
+  const activitySummary = memberToolImplementations(db, now).find((t) => t.name === "get_member_summary");
+  if (activitySummary) registry.register("activity", activitySummary);
   registry.register("scout", importRecipeTool(db, now));
   // R3 slice B (WP-4.7): the scout's read side — the box answer to
   // "find something with okra", household rows plus the shared library.
@@ -599,6 +612,37 @@ function executedSummary(tool: string, r: Record<string, unknown>): { summary: s
       summary: `Drafted ${String(r.changed ?? 0)} new meal(s) for ${String(r.date)} — approve or decline the card in your Inbox; nothing has changed yet.`,
     };
   }
+  // R5 slice E2 (agent 6). Tip lines are WORD FOR WORD from the table with
+  // their source (HT01); the record copy stays neutral — no tally, no shame,
+  // no calorie framing (EX02/PRD tone).
+  if (tool === "get_tips") {
+    const tips = Array.isArray(r.tips) ? (r.tips as Record<string, unknown>[]) : [];
+    if (!tips.length) {
+      return { summary: "Nothing in the tip table fits that question yet — the Household tab shows this week's activity guidance." };
+    }
+    const lines = tips.map((t) =>
+      tipCopyLine({
+        id: "",
+        text: String(t.text ?? ""),
+        sourceName: String(t.sourceLabel ?? ""),
+        sourceUrl: typeof t.sourceUrl === "string" ? t.sourceUrl : null,
+        origin: t.origin === "pool" ? "pool" : "clinical",
+        sourceLabel: String(t.sourceLabel ?? ""),
+      } satisfies VisibleTip),
+    );
+    return { summary: lines.join("\n") };
+  }
+  if (tool === "record_checkin") {
+    const names = Array.isArray(r.names) ? (r.names as string[]).join(", ") : "";
+    return {
+      summary: `Check-in noted for ${names} for the week of ${String(r.weekStart)} — undoable, and next week starts fresh.`,
+    };
+  }
+  if (tool === "set_activity_goal") {
+    return {
+      summary: "Activity goal saved for this week — see the Household tab.",
+    };
+  }
   return { summary: `${tool} completed.` };
 }
 
@@ -684,6 +728,11 @@ const APPLY_TOOL_AGENT: Record<string, AgentId> = {
   // the handler re-checks FEATURE_INSTACART and the current list version.
   send_to_instacart: "grocery",
   import_recipe_url: "scout",
+  // R5 slice E2: agent 6's P goal card, and its A check-in when AG06
+  // ask-first demotes it (the same forever-pending trap the C3 evals caught
+  // for draft_plan).
+  set_activity_goal: "activity",
+  record_checkin: "activity",
   // reflow_week is NOT here on purpose: its card is applied by
   // applyReflowDraft (the /api/approvals/[id]/apply route falls back to that
   // dedicated path exactly because applyApprovedProposal answers
@@ -885,8 +934,139 @@ export function createTeamDelegate(
           tokensUsed: 0,
         };
       }
-      // activity (agent 6) lands with its tips table in R5's scope; refusing
-      // is the honest answer (never a mock).
+      // R5 slice E2 (WP-6.3/WP-6.4): agent 6 is wired. Deterministic parse
+      // of the user's own words decides which of its roster tools runs;
+      // the writes themselves go through the registry (permissions, action
+      // log, undo, AG06 demotions, two-phase P cards).
+      case "activity": {
+        const tz = await householdTimezone(db, ctx.householdId);
+        const state = await householdActivityState(db, ctx.householdId, tz, now());
+        const msg = task.description;
+        const byName = (text: string) => {
+          const t = text.toLowerCase();
+          return state.filter((s) => new RegExp(`\\b${s.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t));
+        };
+        // 1) A check-in statement (EX02): "we met our goals", "Leo didn't
+        // this week", "partly". parseCheckinStatus matches the exact words
+        // the AG03 nudge copy tells the household to say.
+        const status = parseCheckinStatus(msg);
+        if (status && /\b(check.?in|goal|week|activity|exercise)\b|\b(met|hit|did|didn'?t|missed|partly)\b/i.test(msg)) {
+          const named = byName(msg).map((s) => s.memberId);
+          const whole = /\b(we|us|everyone|all of us|the kids|the family|both)\b/i.test(msg);
+          let ids = named;
+          if (!ids.length && whole) ids = state.filter((s) => s.goal).map((s) => s.memberId);
+          if (!ids.length && !whole && state.length === 1) ids = [state[0].memberId];
+          if (!ids.length && !whole) {
+            return {
+              success: true,
+              agentRole: task.agent,
+              taskSummary: msg,
+              output: { summary: `Who was that for? Names in the household: ${state.map((s) => s.name).join(", ")} — or say \"we\" for everyone with a goal.` },
+              toolsCalled: 0,
+              tokensUsed: 0,
+            };
+          }
+          if (!ids.length) {
+            return {
+              success: true,
+              agentRole: task.agent,
+              taskSummary: msg,
+              output: { summary: "Nobody has an activity goal yet — that opt-in is yours to ask for. Say \"set an activity goal\" and I'll propose one from the HHS guidelines (an approval card first)." },
+              toolsCalled: 0,
+              tokensUsed: 0,
+            };
+          }
+          return toDelegationResult(
+            { ...task, inputs: { member_ids: ids, status } },
+            "record_checkin",
+            await registry.call("activity", "record_checkin", { member_ids: ids, status }, call),
+          );
+        }
+        // 2) Goal opt-in (EX01). P tool: this raises the review card; the
+        // band numbers come from the HHS rule file, out-of-band minutes are
+        // answered with the band text BEFORE any proposal (no dead cards).
+        if (/\b(set|start|choose|pick|add|propose|opt ?in)\b.{0,40}\b(goal|target)\b|\b(activity|exercise) goal\b/i.test(msg)) {
+          // Ask, never guess: a proper-noun person the household does not
+          // have ("for Rae") blocks the single-member auto-selection — the
+          // same rule the C3 evals pinned for the setup agent.
+          const forWhom = /\bfor\s+([A-Z][a-z']{1,24})\b/.exec(msg);
+          const unknownPerson = !!forWhom && !state.some((s) => s.name.toLowerCase() === forWhom[1]!.toLowerCase());
+          const who = byName(msg);
+          const solo = !who.length && !unknownPerson && state.length === 1 ? state : who;
+          if (!solo.length) {
+            return {
+              success: true,
+              agentRole: task.agent,
+              taskSummary: msg,
+              output: { summary: `Which member? The household has: ${state.map((s) => s.name).join(", ")}.` },
+              toolsCalled: 0,
+              tokensUsed: 0,
+            };
+          }
+          const m = solo[0];
+          const minutes = /(\d{2,4})\s*(?:minutes|mins)/i.exec(msg);
+          const strength = /(\d)\s*(?:strength|muscle)\w*\s*days?|(\d)\s*days?\s*(?:of\s*)?(?:strength|muscle)/i.exec(msg);
+          const wantedMinutes = minutes ? Number(minutes[1]) : undefined;
+          const wantedStrength = strength ? Number(strength[1] ?? strength[2]) : undefined;
+          if (m.band === "under6") {
+            return {
+              success: true,
+              agentRole: task.agent,
+              taskSummary: msg,
+              output: { summary: `For ${m.name} there is no minute goal — preschoolers should be active throughout the day (HHS guidance). A goal card would put a number on a child, which this app never does.` },
+              toolsCalled: 0,
+              tokensUsed: 0,
+            };
+          }
+          // Child + an explicit number: the weekly-minutes/strength-days
+          // shape is the ADULT one (service derives the child's daily goal
+          // itself). Answer with the band text instead of raising a card
+          // whose numbers would silently ignore what the user said.
+          if (m.band === "child" && (wantedMinutes !== undefined || wantedStrength !== undefined)) {
+            const cb = loadActivityGuidelines().child;
+            return {
+              success: true,
+              agentRole: task.agent,
+              taskSummary: msg,
+              output: {
+                summary:
+                  `${m.name} is 6-17: the HHS guidance is about ${cb.minutesPerDay} minutes of activity a day, most of it aerobic, with vigorous and muscle-strengthening play on 3 or more days a week. ` +
+                  `Weekly-minute and strength-day numbers are the adult goal shape, so there is no card to propose from that ask — say "set ${m.name}'s activity goal" and I will propose the daily one.`,
+              },
+              toolsCalled: 0,
+              tokensUsed: 0,
+            };
+          }
+          if (m.band === "adult" && wantedMinutes !== undefined) {
+            const band = loadActivityGuidelines().adult;
+            if (wantedMinutes < band.minutesPerWeekMin || wantedMinutes > band.minutesPerWeekMax) {
+              return {
+                success: true,
+                agentRole: task.agent,
+                taskSummary: msg,
+                output: { summary: `HHS guidance for adults is ${band.minutesPerWeekMin}-${band.minutesPerWeekMax} minutes a week of moderate activity — any number in that band is a fine opt-in; ${wantedMinutes} isn't. Pick inside it and I'll raise the card.` },
+                toolsCalled: 0,
+                tokensUsed: 0,
+              };
+            }
+          }
+          const input: Record<string, unknown> = { member_id: m.memberId, band: m.band };
+          if (m.band === "adult" && wantedMinutes !== undefined) input.minutes_per_week = wantedMinutes;
+          if (m.band === "adult" && wantedStrength !== undefined) input.strength_days = wantedStrength;
+          return toDelegationResult(
+            { ...task, inputs: input },
+            "set_activity_goal",
+            await registry.call("activity", "set_activity_goal", input, call),
+          );
+        }
+        // 3) Default: tips (R, zero effects). HT01 word-for-word + source;
+        // pool tips only ever appear HT02-filtered.
+        return toDelegationResult(
+          task,
+          "get_tips",
+          await registry.call("activity", "get_tips", { query: msg.slice(0, 300) }, call),
+        );
+      }
       default:
         return refused(task, "specialist_not_wired");
     }

@@ -7,7 +7,7 @@
  * and every query is scoped by householdId so one household can never read
  * another's rows (tenant isolation comes from the session, not the request body).
  */
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import {
   activityCheckin,
@@ -289,6 +289,41 @@ async function revertToolState(
       .where(and(eq(nudgeTable.id, id), eq(nudgeTable.householdId, householdId), eq(nudgeTable.status, "pending")))
       .returning({ id: nudgeTable.id });
     return deleted.length > 0;
+  }
+  if (action.tool === "record_checkin") {
+    // WP-6.3 / EX02: undo restores the EXACT previous this-week state per
+    // member — a row that did not exist is deleted, an overwritten answer
+    // goes back to its old status. Payload is the tool's own capture, but
+    // every delete/update stays tenant-bound through the member join.
+    type Entry = { memberId?: unknown; weekStart?: unknown; prevStatus?: unknown; prevNote?: unknown };
+    const payload = action.undoPayload as { entries?: Entry[] } | null;
+    const entries = Array.isArray(payload?.entries) ? payload!.entries : [];
+    if (!entries.length) return false;
+    const ownMembers = db
+      .select({ id: member.id })
+      .from(member)
+      .where(eq(member.householdId, householdId));
+    for (const e of entries) {
+      const memberId = typeof e.memberId === "string" ? e.memberId : "";
+      const weekStart = typeof e.weekStart === "string" ? e.weekStart : "";
+      if (!memberId || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) return false;
+      const scope = and(
+        eq(activityCheckin.memberId, memberId),
+        eq(activityCheckin.weekStart, weekStart),
+        inArray(activityCheckin.memberId, ownMembers),
+      );
+      if (e.prevStatus === null) {
+        await db.delete(activityCheckin).where(scope);
+      } else if (typeof e.prevStatus === "string") {
+        await db
+          .update(activityCheckin)
+          .set({ status: e.prevStatus as "met", note: typeof e.prevNote === "string" ? e.prevNote : null })
+          .where(scope);
+      } else {
+        return false;
+      }
+    }
+    return true;
   }
   return true;
 }
