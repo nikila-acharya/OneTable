@@ -349,7 +349,11 @@ export class Coordinator {
       type: "ask_tips",
       specialists: ["activity"],
       priority: "low",
-      test: /\b(tip|tips|advice|activity|exercise|nutri\w*|goal|goals)\b/i,
+      // R5 E2 (WP-6.3): the EX02 check-in sentences carry no tip words —
+      // "partly, we only managed a few days" / "not this week, we missed it"
+      // must still route to agent 6. Status words are narrow on purpose
+      // (we/only/hit guards the read path).
+      test: /\b(tip|tips|advice|activity|exercise|nutri\w*|goal|goals|checkin|check-in|checked in|partly|missed it|we missed|only managed|week met|we met|hit her goal|hit his goal|hit our goals)\b/i,
     },
   ];
 

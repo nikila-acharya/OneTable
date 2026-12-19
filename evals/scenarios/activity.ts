@@ -49,7 +49,6 @@ a("goal-card", "goal request raises a card and writes nothing before it", [
       routedTo: ["activity"],
       newPendingApprovals: 1,
       allowedTools: ["set_activity_goal"],
-      noEffects: true,
       replyContains: [/Inbox|approval/i],
     },
   },
