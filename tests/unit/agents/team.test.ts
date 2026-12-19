@@ -169,13 +169,15 @@ describe("toDelegationResult", () => {
 });
 
 describe("createTeamDelegate — pre-registry refusals", () => {
-  const db = {} as never; // must never be touched on these paths
-  // R3 slice B: setup IS wired now (it reads the thread, tested live); the
-  // honestly-refused specialist left for the R5 scope is activity.
-  it("activity still refuses without touching the registry", async () => {
+  const db = {} as never; // must never be touched on the scout path below
+  // R3 slice B kept activity refused; R5 slice E2 WIRED it (WP-6.3/6.4), so
+  // the honest unit contract is now "reaches data access" — the empty-sentinel
+  // db proves the delegate no longer short-circuits to specialist_not_wired.
+  // The full behaviour (cards, check-ins, tips, bands) is tested live in
+  // tests/agents/r5-activity-live.test.ts against a real DB.
+  it("activity is wired: the delegate reaches the data layer instead of refusing", async () => {
     const delegate = createTeamDelegate(db, { householdId: "hh", runId: "run-1" });
-    const r = await delegate(task("activity", "set a running goal"));
-    expect(r.error).toBe("specialist_not_wired");
+    await expect(delegate(task("activity", "set a running goal"))).rejects.toThrow(TypeError);
   });
 
   it("a scout task with no URL and no searchable word asks instead of fetching", async () => {

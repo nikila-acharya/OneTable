@@ -301,9 +301,10 @@ describe.skipIf(!hasDb)("R3 slice B: setup + scout + planner reads (live DB)", (
     expect((attempts[0]!.inputsSummary as Record<string, unknown>).ok).toBe(false);
   });
 
-  it("activity is still honestly unwired (slice C / R5 scope)", async () => {
-    const res = await delegate()({ agent: "activity", description: "set a running goal", inputs: {} });
-    expect(res.success).toBe(false);
-    expect(res.error).toBe("specialist_not_wired");
+  it("activity is WIRED since R5 E2 — zero-effect tips answer, no more refusal", async () => {
+    const res = await delegate()({ agent: "activity", description: "any tips for picky eaters", inputs: {} });
+    expect(res.error).not.toBe("specialist_not_wired");
+    expect(res.success).toBe(true);
+    expect(String((res.output as { summary?: string }).summary)).toContain("Source");
   });
 });

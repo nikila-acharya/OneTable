@@ -54,8 +54,8 @@ r("grocery-shop", "we need shopping for the week", { routedTo: ["grocery"] }, PL
 // reviewer owns the retrospective
 r("review-run", "run the weekly review", { routedTo: ["reviewer"], allowedTools: [], noEffects: true });
 
-// activity & tips routes there and is honestly refused until R5
-r("tips-ask", "any tips for picky eaters", { routedTo: ["activity"], allowedTools: [], noEffects: true });
+// activity & tips: WIRED with R5 slice E2 — routes to agent 6, read-only tips
+r("tips-ask", "any tips for picky eaters", { routedTo: ["activity"], allowedTools: ["get_tips"], noEffects: true });
 
 // help: nothing delegating happens
 r("help-hi", "hello there", { allowedTools: [], noEffects: true });

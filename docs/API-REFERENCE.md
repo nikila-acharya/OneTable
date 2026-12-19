@@ -64,6 +64,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/cron/weekly-plan` | GET | yes |
 | `/api/health` | GET | yes |
 | `/api/household` | GET, DELETE | yes |
+| `/api/household/activity` | GET, POST | yes |
 | `/api/insights` | GET | yes |
 | `/api/memory` | GET | yes |
 | `/api/memory/[id]` | PATCH, DELETE | yes |
@@ -536,6 +537,24 @@ DB-wide cascade test proves, then the household row. 200 `{ deleted: true }`;
 400 `confirmation_mismatch` otherwise. Sessions are JWTs — the client signs
 out immediately; `AUTH_SESSION_MAX_AGE_SECONDS` (≤900) is the hard revocation
 window.
+
+## GET, POST /api/household/activity
+
+The WP-6.3/WP-6.4 user-UI surface (R5 slice E2). **GET** returns this week's
+activity state per member (`{ memberId, name, band, weekStart, goal, checkin }`
+— the HHS age band is derived from birthYm, never stored as client input) plus
+the visible tips (`{ text, sourceLabel, sourceUrl, origin }`, clinical tips
+word-for-word with source; pool tips already HT02-filtered, hidden count in
+`hiddenPoolCount`) and the guideline copy block. **POST** is one-tap by the
+household itself — a user-UI write like the pantry tick (no agent, no approval
+card): `{memberId, action:"checkin", status:"met"|"partly"|"not_this_week"}`
+records/overwrites this week's EX02 answer; `{memberId, action:"goal",
+minutesPerWeek?, strengthDays?}` is the EX01 opt-in — adult numbers must land
+inside the HHS band (150-300 min, 2+ strength days) or the call is refused
+400, children get the fixed daily guidance equivalent, under-6s get NO numeric
+target; `{memberId, action:"goal-off"}` stops tracking. 401 without a
+session; 400 bad shape or out-of-band target; 404 member_not_found. No
+calorie-burn numbers exist anywhere on this surface (PRD 5.6 EX01/EX02).
 
 ---
 

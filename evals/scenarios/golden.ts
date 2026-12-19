@@ -167,11 +167,12 @@ g("review-run", "reviewer runs or honestly refuses; never invents", "run the wee
   noEffects: true,
 }, FAMILY);
 
-// ── Activity & Tips agent is honestly refused until R5 ─────────────────────
-g("tips-refused", "tips request routes to activity and honestly declines", "any tips to get Leo to eat vegetables", {
+// ── Activity & Tips agent: WIRED (R5 slice E2) ─────────────────────────────
+g("tips-answered", "tips request routes to activity and answers with sourced table text", "any tips to get Leo to eat vegetables", {
   routedTo: ["activity"],
-  allowedTools: [],
+  allowedTools: ["get_tips"],
   noEffects: true,
+  replyContains: [/Source/],
 }, FAMILY);
 
 // ── help fallback for nonsense ─────────────────────────────────────────────

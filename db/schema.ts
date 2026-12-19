@@ -295,6 +295,18 @@ export const activityCheckinStatus = pgEnum('activity_checkin_status', [
 
   'missed',
 
+  // EX02 vocabulary (PRD 5.6: met / partly / not this week), added by 0016.
+
+  // done/missed are legacy template values: no code writes them anymore;
+
+  // kept because PG cannot drop enum values without a table rewrite.
+
+  'met',
+
+  'partly',
+
+  'not_this_week',
+
 ]);
 
 
@@ -1298,6 +1310,16 @@ export const activityGoal = pgTable(
     weekStart: date('week_start').notNull(),
 
     targetSessions: smallint('target_sessions').notNull(),
+
+    // E2 / WP-6.3 (0016): EX01 band fields. target_sessions (kept NOT NULL,
+
+    // M1 shape) is written as the weekly muscle-strengthening-day count.
+
+    ageBand: text('age_band'), // 'adult' | 'child' | 'under6'
+
+    minutesTarget: integer('minutes_target'), // weekly minutes; null = no numeric target (under6)
+
+    strengthDays: smallint('strength_days'), // adults 2+; null = band has no requirement
 
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 
