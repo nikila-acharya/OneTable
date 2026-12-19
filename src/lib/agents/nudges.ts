@@ -296,7 +296,7 @@ export async function runNudgeScan(
       results.push(await scanHousehold(db, h.id, h.timezone ?? "UTC", now));
     } catch (e) {
       // Starvation guard, same policy as the weekly scan: one household's
-      // failure never aborts the rest; the next hourly fire retries.
+      // failure never aborts the rest; the next scheduled fire retries.
       console.error(`[nudges] household scan failed: ${e instanceof Error ? e.message : String(e)}`);
       results.push({
         householdId: h.id,

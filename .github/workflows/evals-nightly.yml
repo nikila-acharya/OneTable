@@ -34,7 +34,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://onetable:***@localhost:5432/onetable
+      DATABASE_URL: postgresql://onetable:ci_pg_temp@localhost:5432/onetable
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v4

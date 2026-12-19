@@ -314,7 +314,9 @@ double-apply (accept_plan is idempotent by service design). 200
 ## GET /api/cron/nudges
 
 The AG03 event/nudge trigger (R5 slice E1 / WP-6.2). Vercel Cron calls it
-hourly (vercel.json); for every **unpaused** household the scan schedules
+once daily (vercel.json; Vercel Hobby caps crons at daily granularity — the
+scan is idempotent, so a finer-grained transport later needs no code change);
+for every **unpaused** household the scan schedules
 due events and delivers pending nudges. Scheduling rules live in
 `src/lib/agents/nudges.ts`; quiet hours and the per-day cap come from the
 household's live AG06 settings (`household_agent_settings`), evaluated at
