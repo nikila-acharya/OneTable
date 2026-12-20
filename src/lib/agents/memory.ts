@@ -26,6 +26,7 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { memoryEntry, member as memberTable, recipe as recipeTable } from "../../../db/schema";
 import { ALLERGENS, CONDITIONS } from "../health/enums";
 import type { Db } from "../db";
+import { recipeWeightKey, resetScoringWeight } from "./weights";
 
 /** PRD 7.5's examples plus the plan-learner kinds (L367). Anything else is a
  *  shape this store cannot vouch for, so it is refused rather than stored. */
@@ -339,6 +340,47 @@ export async function deleteMemoryEntry(db: Db, householdId: string, id: string,
     .where(and(eq(memoryEntry.id, id), eq(memoryEntry.householdId, householdId), isNull(memoryEntry.deletedAt)));
   if (!row) throw new MemoryError("not_found", "no memory entry with that id for this household");
   await db.update(memoryEntry).set({ deletedAt: now }).where(eq(memoryEntry.id, id));
+}
+
+/** The USER's Forget, PRD 5.6 L367 read whole: the plan learner writes
+ *  memory entries AND the paired weight, and the entry is what the User was
+ *  promised control over — so forgetting the LAST active entry that still
+ *  references a dish also resets that dish's learned weight. Anything less
+ *  hides a numeric effect the User just deleted the only trace of.
+ *
+ *  Deliberately NOT used by the undo path (revertWriteMemory calls
+ *  deleteMemoryEntry): an undone agent action must only remove the row that
+ *  action created, while the weight it paired with has its own undo record
+ *  (PRD 7.8). One trigger, one semantic. */
+export async function forgetMemoryEntry(
+  db: Db,
+  householdId: string,
+  id: string,
+  now = new Date(),
+): Promise<{ deletedId: string; orphanedWeightKey: string | null }> {
+  const [row] = await db
+    .select()
+    .from(memoryEntry)
+    .where(and(eq(memoryEntry.id, id), eq(memoryEntry.householdId, householdId), isNull(memoryEntry.deletedAt)));
+  if (!row) throw new MemoryError("not_found", "no memory entry with that id for this household");
+  const recipeId = referencedRecipeId(row.value);
+  await deleteMemoryEntry(db, householdId, id, now);
+  let orphanedWeightKey: string | null = null;
+  if (recipeId) {
+    const remaining = await db
+      .select({ value: memoryEntry.value })
+      .from(memoryEntry)
+      .where(and(eq(memoryEntry.householdId, householdId), isNull(memoryEntry.deletedAt)));
+    const stillReferenced = remaining.some((r) => referencedRecipeId(r.value) === recipeId);
+    if (!stillReferenced) {
+      const removed = await resetScoringWeight(db, householdId, recipeWeightKey(recipeId));
+      // Report a reset only when a row actually went away — a household whose
+      // last entry pre-dates any weight (or whose weight was undone earlier)
+      // must not be told something changed.
+      if (removed > 0) orphanedWeightKey = recipeWeightKey(recipeId);
+    }
+  }
+  return { deletedId: id, orphanedWeightKey };
 }
 
 /** True when an equivalent entry already exists — keeps a weekly review from
