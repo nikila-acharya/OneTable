@@ -3,15 +3,19 @@
  * (AG04, PRD 7.5: "the User can edit or delete each one").
  *
  *  PATCH {type?, value?, source?}  200 entry | 400 bad_* | 404 not_found | 422 memory_health_fact
- *  DELETE                          200 {ok}  | 404 not_found
+ *  DELETE                          200 {ok, weightReset} | 404 not_found
  *
  * A health fact that slipped in through some other path cannot survive an edit:
  * the same guarded writer runs on the NEW value before anything is stored.
+ * DELETE goes through forgetMemoryEntry (R5 slice E3): forgetting the LAST
+ * active entry that references a dish also clears that dish's learned weight
+ * (PRD 5.6 L367 — the entry is what the User was promised control over);
+ * `weightReset: true` tells the page it should reload the weights section too.
  */
 import { NextResponse } from "next/server";
 import { requireUser, AuthenticationError } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { MemoryError, MemoryHealthFactRejected, deleteMemoryEntry, editMemoryEntry } from "@/lib/agents/memory";
+import { MemoryError, MemoryHealthFactRejected, editMemoryEntry, forgetMemoryEntry } from "@/lib/agents/memory";
 import { serverError } from "@/lib/api/errors";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,8 +57,8 @@ export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string 
     const { householdId } = await requireUser();
     const { id } = await ctx.params;
     if (!UUID.test(id)) return NextResponse.json({ error: "not_found" }, { status: 404 });
-    await deleteMemoryEntry(getDb(), householdId, id);
-    return NextResponse.json({ ok: true, id });
+    const { orphanedWeightKey } = await forgetMemoryEntry(getDb(), householdId, id);
+    return NextResponse.json({ ok: true, id, weightReset: orphanedWeightKey !== null });
   } catch (e) {
     if (e instanceof AuthenticationError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
     if (e instanceof MemoryError) {

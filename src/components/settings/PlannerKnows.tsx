@@ -8,6 +8,12 @@
  * through the same guarded writer on the server, so a User cannot type a health
  * fact into memory either — the API answers 422 with the reason and the entry
  * stays as it was.
+ *
+ * R5 slice E3 (WP-6.6) adds the numeric half of "see, edit or reset": the
+ * learned scoring weights the review paired with those entries, listed under
+ * the same roof with a Reset on each one and a reset-all. Forgetting an entry
+ * here ALSO clears the weight it learned from (the API does that pairing), so
+ * the server's response to a delete tells us to reload both sections.
  */
 import { useCallback, useEffect, useState } from "react";
 
@@ -19,6 +25,15 @@ interface MemoryEntry {
   value: unknown;
   source: string;
   createdAt: string;
+  recipeName: string | null;
+}
+
+interface LearnedWeight {
+  key: string;
+  value: number;
+  boundedMin: number;
+  boundedMax: number;
+  recipeId: string | null;
   recipeName: string | null;
 }
 
@@ -43,45 +58,67 @@ function renderValue(value: unknown, recipeName: string | null): string {
   return String(value);
 }
 
+function weightWord(value: number): string {
+  if (value > 1) return "more likely in next week's plan";
+  if (value < 1) return "less likely in next week's plan";
+  return "neutral";
+}
+
 export function PlannerKnows() {
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
+  const [weights, setWeights] = useState<LearnedWeight[] | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState({ type: "note", value: "", source: "" });
   const [busy, setBusy] = useState(false);
 
   // Same shape as the settings page's own loader: a fetch chain, so no state
-  // write happens synchronously inside the effect body.
+  // write happens synchronously inside the effect body. Both sections reload
+  // together because a FORGET can reset an orphaned weight server-side.
   const load = useCallback(async () => {
-    return fetch("/api/memory")
-      .then(async (res) => {
+    return Promise.all([
+      fetch("/api/memory").then(async (res) => {
         if (!res.ok) throw new Error("load_failed");
         return (await res.json()) as { entries: MemoryEntry[] };
-      })
-      .then((data) => {
-        setEntries(Array.isArray(data?.entries) ? data.entries : []);
+      }),
+      fetch("/api/weights").then(async (res) => {
+        if (!res.ok) throw new Error("load_failed");
+        return (await res.json()) as { weights: LearnedWeight[] };
+      }),
+    ])
+      .then(([mem, w]) => {
+        setEntries(Array.isArray(mem?.entries) ? mem.entries : []);
+        setWeights(Array.isArray(w?.weights) ? w.weights : []);
         setError("");
       })
       .catch(() => {
         setEntries([]);
+        setWeights([]);
         setError("We could not load what the planner knows. Nothing has been changed.");
       });
   }, []);
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/memory")
-      .then(async (res) => {
+    Promise.all([
+      fetch("/api/memory").then(async (res) => {
         if (!res.ok) throw new Error("load_failed");
         return (await res.json()) as { entries: MemoryEntry[] };
-      })
-      .then((data) => {
+      }),
+      fetch("/api/weights").then(async (res) => {
+        if (!res.ok) throw new Error("load_failed");
+        return (await res.json()) as { weights: LearnedWeight[] };
+      }),
+    ])
+      .then(([mem, w]) => {
         if (!alive) return;
-        setEntries(Array.isArray(data?.entries) ? data.entries : []);
+        setEntries(Array.isArray(mem?.entries) ? mem.entries : []);
+        setWeights(Array.isArray(w?.weights) ? w.weights : []);
       })
       .catch(() => {
         if (!alive) return;
         setEntries([]);
+        setWeights([]);
         setError("We could not load what the planner knows. Nothing has been changed.");
       });
     return () => {
@@ -151,6 +188,44 @@ export function PlannerKnows() {
     },
     [load],
   );
+
+  // R5 slice E3: reset one weight or all of them (user control, PRD 5.6
+  // L367). A 404 means the row is already gone — reloading is the honest
+  // answer, not an error banner.
+  const resetWeight = useCallback(
+    async (key: string) => {
+      setBusy(true);
+      setError("");
+      try {
+        const res = await fetch("/api/weights", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ key }),
+        });
+        if (res.ok || res.status === 404) await load();
+        else setError("We could not reset that weight. Nothing has been changed.");
+      } catch {
+        setError("Network trouble — nothing has been changed.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load],
+  );
+
+  const resetAllWeights = useCallback(async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/weights", { method: "DELETE" });
+      if (res.ok) await load();
+      else setError("We could not reset the learned weights. Nothing has been changed.");
+    } catch {
+      setError("Network trouble — nothing has been changed.");
+    } finally {
+      setBusy(false);
+    }
+  }, [load]);
 
   return (
     <section aria-labelledby="ot-planner-knows">
@@ -223,6 +298,43 @@ export function PlannerKnows() {
           ))}
         </ul>
       )}
+      <section aria-labelledby="ot-planner-weights">
+        <h3 id="ot-planner-weights">Learned nudges in the plan</h3>
+        <p>
+          How your check-offs nudge next week&apos;s picks: a cooked dish shows up more easily, a repeatedly
+          skipped one less. These only reorder what the rules already allow — nothing here can push a meal past
+          a safety rule. Forgetting the last note about a dish above also clears its nudge.
+        </p>
+        {weights === null ? (
+          <p role="status">Loading…</p>
+        ) : weights.length === 0 ? (
+          <p role="status">No learned weights yet.</p>
+        ) : (
+          <>
+            <ul className="ot-memory-weights-list">
+              {weights.map((w) => (
+                <li key={w.key} className="ot-memory-item">
+                  <div>
+                    <strong>{w.recipeName ?? "A dish no longer in the box"}</strong>
+                    <span className="ot-memory-meta">
+                      {" "}
+                      · {weightWord(w.value)} · {w.value.toFixed(2)}×
+                    </span>
+                  </div>
+                  <div className="ot-memory-actions">
+                    <button type="button" disabled={busy} onClick={() => void resetWeight(w.key)}>
+                      Reset
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <button type="button" disabled={busy} onClick={() => void resetAllWeights()}>
+              Reset all learned weights
+            </button>
+          </>
+        )}
+      </section>
       <p aria-live="polite" role="status" className="ot-settings-msg">
         {error}
       </p>

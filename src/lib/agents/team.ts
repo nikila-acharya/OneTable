@@ -19,6 +19,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import {
   agentAction,
+  agentRun,
   approval as approvalTable,
   household as householdTable,
   plan as planTable,
@@ -42,6 +43,7 @@ import type {
 } from "@/agent/coordinator";
 import { generateWeekPlan, PlanError } from "../planning/firstPlan";
 import { approvePlan, PlanActionError } from "../planning/actions";
+import { startRun, finishRun } from "./persistence";
 import { draftGroceryList, GroceryError } from "../grocery/service";
 import { instacartEnabled, latestListForHousehold, recordInstacartHandoff } from "../grocery/instacart";
 import { importRecipeFromUrl } from "../recipes/import";
@@ -733,6 +735,15 @@ const APPLY_TOOL_AGENT: Record<string, AgentId> = {
   // for draft_plan).
   set_activity_goal: "activity",
   record_checkin: "activity",
+  // R5 slice E3 (WP-6.6): the same forever-pending trap, one agent down — a
+  // household that moved the reviewer's A tools to "ask me first" produced
+  // cards that could never be applied, and the scheduled cycle never raised
+  // them at all because every weight write died on not_reviewer before this
+  // slice. The approval stores the REVIEWER run, so the hash-bound replay
+  // passes the "only the Weekly Reviewer writes" check (weights.ts) with no
+  // extra privilege anywhere.
+  write_memory: "reviewer",
+  update_scoring_weights: "reviewer",
   // reflow_week is NOT here on purpose: its card is applied by
   // applyReflowDraft (the /api/approvals/[id]/apply route falls back to that
   // dedicated path exactly because applyApprovedProposal answers
@@ -922,6 +933,9 @@ export function createTeamDelegate(
               memoriesRefused: run.memoriesRefused,
               memoriesPendingApproval: run.memoriesPendingApproval,
               weights: run.weightsApplied,
+              weightsPendingApproval: run.weightsPendingApproval,
+              weightsRefused: run.weightsRefused,
+              reviewerRunId: run.runId,
             },
           },
         };
@@ -1079,9 +1093,24 @@ export function createTeamDelegate(
  * reviewer's own A-level registry tools, so each memory entry and each weight is
  * permission-checked, action-logged and undoable exactly like every other agent
  * action — this function holds no side-effect path of its own.
+ *
+ * R5 slice E3: the tools are attributed to a RUN OF THE REVIEWER, not to the
+ * run that happened to call this function. PRD 7.5 "only the Weekly Reviewer
+ * writes scoring weights" is enforced by weights.ts from the run's own `agent`
+ * column, and both production callers run under a COORDINATOR run (the chat
+ * turn; the weekly cycle) — passing that id through made every scheduled weight
+ * write refuse with not_reviewer, silently, and the plan learner never learned
+ * in production (r3's test only passed because it fabricated a reviewer run).
+ * So: reuse the caller's run when it already IS a reviewer run, otherwise open
+ * a child reviewer run (parent's mode mirrored, triggerRef linked), and finish
+ * it here. The tools' action rows, any AG06 approval cards and any undo all
+ * hang off that run — the same ids applyApprovedProposal replays under.
  */
 export interface WeeklyReviewRunResult {
   code: "ok" | "no_completed_week";
+  /** The reviewer run the effects were attributed to; null when no tool ever
+   *  ran (nothing to write, or every write was a duplicate skip). */
+  runId: string | null;
   weekStart: string;
   note: string;
   counts: { slots: number; cooked: number; skipped: number; eatenOut: number; moved: number; unanswered: number };
@@ -1094,6 +1123,11 @@ export interface WeeklyReviewRunResult {
    *  decides in the Inbox. */
   memoriesPendingApproval: number;
   weightsApplied: { key: string; value: number; clamped: boolean }[];
+  /** AG06: the demoted update_scoring_weights card, awaiting the Inbox. */
+  weightsPendingApproval: number;
+  /** Refusal reasons from the weights tool (a health-free review normally
+   *  leaves this empty; silence here used to hide the not_reviewer bug). */
+  weightsRefused: string[];
   toolsCalled: number;
 }
 
@@ -1104,6 +1138,7 @@ export async function runWeeklyReview(
 ): Promise<WeeklyReviewRunResult> {
   const empty = {
     code: "no_completed_week" as const,
+    runId: null,
     weekStart: "",
     note: "",
     counts: { slots: 0, cooked: 0, skipped: 0, eatenOut: 0, moved: 0, unanswered: 0 },
@@ -1112,62 +1147,112 @@ export async function runWeeklyReview(
     memoriesRefused: [],
     memoriesPendingApproval: 0,
     weightsApplied: [],
+    weightsPendingApproval: 0,
+    weightsRefused: [],
     toolsCalled: 0,
   };
   const review = await analyzeLastCompletedWeek(db, ctx.householdId, ctx.now);
   if (!review) return empty;
 
-  const call = { runId: ctx.runId, householdId: ctx.householdId };
   const out: WeeklyReviewRunResult = { ...empty, code: "ok", weekStart: review.weekStart, note: review.note, counts: review.counts };
 
-  for (const m of review.memories) {
-    if (await hasEquivalentMemory(db, ctx.householdId, m.type, m.value)) {
-      out.memoriesSkipped += 1;
-      continue;
-    }
-    const r = await registry.call(
-      "reviewer",
-      "write_memory",
-      {
-        ...(m.memberId ? { memberId: m.memberId } : {}),
-        type: m.type,
-        value: m.value as Record<string, unknown> | string,
-        source: m.source,
-      },
-      call,
-    );
-    out.toolsCalled += 1;
-    if (r.ok && r.outcome === "approval_requested") {
-      // AG06 demotion: the entry waits as an approval card, not a refusal.
-      out.memoriesPendingApproval += 1;
-      continue;
-    }
-    const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
-    if (!r.ok || res.ok === false) {
-      out.memoriesRefused.push({ type: m.type, reason: String(res.message ?? (r.ok ? "tool_refused" : r.error)) });
-    } else {
-      out.memoriesWritten.push({ type: m.type, value: m.value });
-    }
-  }
-
-  if (review.weights.length > 0) {
-    const r = await registry.call(
-      "reviewer",
-      "update_scoring_weights",
-      { weights: review.weights.map((w) => ({ key: w.key, value: w.value })) },
-      call,
-    );
-    out.toolsCalled += 1;
-    const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
-    const applied = Array.isArray(res.weights) ? (res.weights as Record<string, unknown>[]) : [];
-    if (r.ok && res.ok !== false) {
-      for (const a of applied) {
-        out.weightsApplied.push({
-          key: String(a.key),
-          value: Number(a.to),
-          clamped: a.clamped === true,
-        });
+  /* Attribute every effect to a reviewer run (see the contract comment on
+   * WeeklyReviewRunResult). Lazy: no run row exists unless a tool is actually
+   * called — a review that duplicates every memory must not leave a run behind
+   * (the eval harness's noEffects path depends on it). */
+  const parent = (
+    await db
+      .select({ agent: agentRun.agent, mode: agentRun.mode, triggerRef: agentRun.triggerRef })
+      .from(agentRun)
+      .where(eq(agentRun.id, ctx.runId))
+  )[0];
+  const ownRunNeeded = parent?.agent !== "reviewer";
+  let toolRunId: string | null = ownRunNeeded ? null : ctx.runId;
+  const ensureRun = async (): Promise<string> => {
+    if (toolRunId) return toolRunId;
+    toolRunId = await startRun(db, {
+      householdId: ctx.householdId,
+      agent: "reviewer",
+      // Mirror the parent's mode: a scheduled cycle's reviewer leg reads as a
+      // scheduled run, a chat turn's as a chat run. Unknown parent defaults to
+      // scheduled — only the cycle passes ids it did not create.
+      mode: parent ? (parent.mode === "chat" ? "conversational" : parent.mode === "event" ? "event" : "scheduled") : "scheduled",
+      triggerRef: `${parent?.triggerRef ?? ctx.runId}:weekly-review`,
+    });
+    return toolRunId;
+  };
+  let failed = false;
+  try {
+    for (const m of review.memories) {
+      if (await hasEquivalentMemory(db, ctx.householdId, m.type, m.value)) {
+        out.memoriesSkipped += 1;
+        continue;
       }
+      const r = await registry.call(
+        "reviewer",
+        "write_memory",
+        {
+          ...(m.memberId ? { memberId: m.memberId } : {}),
+          type: m.type,
+          value: m.value as Record<string, unknown> | string,
+          source: m.source,
+        },
+        { runId: await ensureRun(), householdId: ctx.householdId },
+      );
+      out.toolsCalled += 1;
+      if (r.ok && r.outcome === "approval_requested") {
+        // AG06 demotion: the entry waits as an approval card, not a refusal.
+        out.memoriesPendingApproval += 1;
+        continue;
+      }
+      const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
+      if (!r.ok || res.ok === false) {
+        out.memoriesRefused.push({ type: m.type, reason: String(res.message ?? (r.ok ? "tool_refused" : r.error)) });
+      } else {
+        out.memoriesWritten.push({ type: m.type, value: m.value });
+      }
+    }
+
+    if (review.weights.length > 0) {
+      const r = await registry.call(
+        "reviewer",
+        "update_scoring_weights",
+        { weights: review.weights.map((w) => ({ key: w.key, value: w.value })) },
+        { runId: await ensureRun(), householdId: ctx.householdId },
+      );
+      out.toolsCalled += 1;
+      if (r.ok && r.outcome === "approval_requested") {
+        // AG06: the card is bound to the reviewer run, so the Inbox apply
+        // replays it with an attribution that passes the writer check.
+        out.weightsPendingApproval += 1;
+      } else {
+        const res = (r.ok && r.outcome === "executed" ? (r.result ?? {}) : {}) as Record<string, unknown>;
+        const applied = Array.isArray(res.weights) ? (res.weights as Record<string, unknown>[]) : [];
+        if (!r.ok || res.ok === false) {
+          // This branch used to be silent, and its silence hid not_reviewer.
+          out.weightsRefused.push(String(res.message ?? (r.ok ? "tool_refused" : r.error)));
+        } else {
+          for (const a of applied) {
+            out.weightsApplied.push({
+              key: String(a.key),
+              value: Number(a.to),
+              clamped: a.clamped === true,
+            });
+          }
+        }
+      }
+    }
+  } catch (e) {
+    failed = true;
+    throw e;
+  } finally {
+    if (toolRunId && toolRunId !== ctx.runId) {
+      // Own run: finish it. A borrowed reviewer-parent run stays the caller's
+      // lifecycle (the chat turn / cycle run that opened it).
+      await finishRun(db, toolRunId, failed ? "failed" : "completed", 0, out.toolsCalled);
+      out.runId = toolRunId;
+    } else if (toolRunId) {
+      out.runId = toolRunId;
     }
   }
 

@@ -97,6 +97,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/sources` | GET, POST | no |
 | `/api/sources/[id]/website` | POST | no |
 | `/api/sources/import` | POST | yes |
+| `/api/weights` | GET, DELETE | yes |
 
 ---
 
@@ -581,10 +582,41 @@ foreign or already-deleted id, 200 `{ entry }` otherwise.
 
 **DELETE** — "Forget this": soft delete (`deleted_at`), which is what makes the
 row disappear from this page and from the agent's `get_memory` while PV03
-erasure still removes it with everything else. 200 `{ ok: true, id }`.
+erasure still removes it with everything else. 200 `{ ok: true, id, weightReset }`.
+Since R5 slice E3 the delete goes through `forgetMemoryEntry`: when the deleted
+entry was the LAST active one referencing a dish, that dish's learned scoring
+weight is reset too (PRD 5.6 — the entry is what the User was promised control
+over, and leaving a hidden numeric effect behind would be a half-wired Forget);
+`weightReset: true` reports that pairing happened. Agent UNDO of a
+`write_memory` action does NOT do this — the paired weight has its own undo
+record (PRD 7.8), and one trigger keeps one semantic.
 
 Both are User-UI routes: no agent tool reaches them (the reviewer writes through
 `write_memory`, which is a different path with the same guard).
+
+## GET, DELETE /api/weights
+
+**The learned plan-learner weights, R5 slice E3 (WP-6.6, PRD 5.6 "the User can
+see, edit or reset" + 7.5).**
+
+**GET** — every weight for the signed-in household:
+`{ weights: [{ key, value, boundedMin, boundedMax, recipeId, recipeName }] }`,
+ordered by dish name. `recipeName` is resolved at read time from the recipe box
+(the same rule as `/api/memory`: nothing about a dish is stored in the weight
+row); a recipe deleted from the box lists `recipeName: null` and simply never
+matches a candidate again, but the User still sees it and can clear it.
+
+**DELETE** — reset learned ordering, never author it. Body `{ key }` clears one
+weight (404 `not_found` when that key does not exist — a typo'd key must not
+look like success); no body (or `{}`) clears ALL of the household's weights.
+200 `{ reset: "one"|"all", removed }`. There is no POST/PATCH: only the Weekly
+Reviewer's bounded `update_scoring_weights` can set a value (PRD 7.5), enforced
+in `src/lib/agents/weights.ts` from the WRITING RUN's `agent` column.
+
+This is a User-UI route of the pantry-tick class (like `/api/household/activity`
+and `/api/grocery/missing`): no agent involvement, no approval card, no run —
+clearing what was learned about your household is a control, not an action an
+agent needs permission for. 401 without a session.
 
 ---
 

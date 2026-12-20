@@ -37,13 +37,14 @@ const ENTRIES = [
 ];
 
 function stubFetch(handler: (url: string, init?: { method?: string }) => { ok: boolean; status?: number; body: unknown }) {
-  const calls: { url: string; method: string }[] = [];
+  const calls: { url: string; method: string; body?: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: unknown, init?: unknown) => {
       const u = String(url);
-      const method = (init as { method?: string } | undefined)?.method ?? "GET";
-      calls.push({ url: u, method });
+      const i = init as { method?: string; body?: unknown } | undefined;
+      const method = i?.method ?? "GET";
+      calls.push({ url: u, method, body: i?.body });
       const res = handler(u, { method });
       return {
         ok: res.ok,
@@ -53,6 +54,38 @@ function stubFetch(handler: (url: string, init?: { method?: string }) => { ok: b
     }),
   );
   return calls;
+}
+
+/** R5 slice E3 (WP-6.6): the weights section shares the page. */
+const WEIGHTS = [
+  {
+    key: "recipe:r-1",
+    value: 1.6,
+    boundedMin: 0.5,
+    boundedMax: 2,
+    updatedByRun: "run-1",
+    recipeId: "r-1",
+    recipeName: "Chickpea salad bowl",
+  },
+  {
+    key: "recipe:r-9",
+    value: 0.7,
+    boundedMin: 0.5,
+    boundedMax: 2,
+    updatedByRun: "run-1",
+    recipeId: "r-9",
+    recipeName: null,
+  },
+];
+
+function bothStub(opts: { weights?: typeof WEIGHTS | [] } = {}) {
+  return (url: string, init?: { method?: string }) => {
+    if (url.startsWith("/api/weights")) {
+      if (init?.method === "DELETE") return { ok: true, body: { reset: "all", removed: 2 } };
+      return { ok: true, body: { weights: opts.weights ?? WEIGHTS } };
+    }
+    return { ok: true, body: { entries: ENTRIES } };
+  };
 }
 
 describe("What your planner knows (AG04 page)", () => {
@@ -118,7 +151,82 @@ describe("What your planner knows (AG04 page)", () => {
     const { container } = render(<PlannerKnows />);
     await screen.findByRole("list");
     const results = await axe(container, { rules: { "color-contrast": { enabled: false } } });
+    const serious = results.violations.filter((v) => v.id !== "color-contrast" && (v.impact === "serious" || v.impact === "critical"));
+    expect(serious.map((v) => v.id)).toEqual([]);
+  });
+
+  it("R5 E3: lists learned nudges with dish names in plain language", async () => {
+    stubFetch(bothStub());
+    render(<PlannerKnows />);
+    const lists = await screen.findAllByRole("list");
+    const weightsList = lists[lists.length - 1]!;
+    expect(weightsList.textContent).toContain("Chickpea salad bowl");
+    expect(weightsList.textContent).toContain("more likely");
+    expect(weightsList.textContent).toContain("A dish no longer in the box");
+    expect(weightsList.textContent).toContain("less likely");
+  });
+
+  it("R5 E3: Reset on one weight DELETEs exactly that key and reloads", async () => {
+    let deletedDone = false;
+    const calls = stubFetch((url, init) => {
+      if (url.startsWith("/api/weights")) {
+        if (init?.method === "DELETE") {
+          deletedDone = true;
+          return { ok: true, body: { reset: "one", removed: 1 } };
+        }
+        return { ok: true, body: { weights: deletedDone ? [WEIGHTS[1]] : WEIGHTS } };
+      }
+      return { ok: true, body: { entries: ENTRIES } };
+    });
+    render(<PlannerKnows />);
+    const buttons = await screen.findAllByRole("button", { name: /^Reset$/ });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]!);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "DELETE" && c.url.startsWith("/api/weights"))).toBe(true);
+    });
+    const delCall = calls.find((c) => c.method === "DELETE" && c.url.startsWith("/api/weights"));
+    expect(String(delCall!.body)).toContain("recipe:r-1");
+    // After the reload only the less-likely row remains — the phrase lives
+    // ONLY in the weights section, so this proves the section re-drew itself.
+    await waitFor(() => expect(screen.queryByText(/more likely in next week/)).toBeNull());
+    expect(screen.getByText(/less likely in next week/)).toBeDefined();
+  });
+
+  it("R5 E3: reset-all sends DELETE with no key body", async () => {
+    let second = false;
+    const calls = stubFetch((url, init) => {
+      if (url.startsWith("/api/weights")) {
+        if (init?.method === "DELETE") {
+          second = true;
+          return { ok: true, body: { reset: "all", removed: 2 } };
+        }
+        return { ok: true, body: { weights: second ? [] : WEIGHTS } };
+      }
+      return { ok: true, body: { entries: ENTRIES } };
+    });
+    render(<PlannerKnows />);
+    fireEvent.click(await screen.findByRole("button", { name: /reset all learned weights/i }));
+    await waitFor(() => {
+      const del = calls.find((c) => c.method === "DELETE" && c.url.startsWith("/api/weights"));
+      expect(del).toBeTruthy();
+      expect(del!.body).toBeUndefined();
+    });
+    expect(await screen.findByText(/No learned weights yet/i)).toBeDefined();
+  });
+
+  it("R5 E3: axe-clean with weights listed", async () => {
+    stubFetch(bothStub());
+    const { container } = render(<PlannerKnows />);
+    await screen.findAllByRole("list");
+    const results = await axe(container, { rules: { "color-contrast": { enabled: false } } });
     const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
     expect(serious.map((v) => v.id)).toEqual([]);
+  });
+
+  it("R5 E3: says honestly when nothing has been learned yet", async () => {
+    stubFetch(bothStub({ weights: [] }));
+    render(<PlannerKnows />);
+    expect(await screen.findByText(/No learned weights yet/i)).toBeDefined();
   });
 });

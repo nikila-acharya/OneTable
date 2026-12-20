@@ -19,8 +19,8 @@
  * 0.5 / 2.0 are [Proposed] values from the PRD and are listed for Gate B review;
  * until the RD signs, nothing here is a clinical claim.
  */
-import { and, eq } from "drizzle-orm";
-import { agentRun, scoringWeight } from "../../../db/schema";
+import { and, eq, inArray } from "drizzle-orm";
+import { agentRun, recipe as recipeTable, scoringWeight } from "../../../db/schema";
 import type { Db } from "../db";
 
 export const WEIGHT_DEFAULT = 1.0;
@@ -149,4 +149,66 @@ export async function weightsForPlanner(db: Db, householdId: string): Promise<Re
     if (id) out[id] = r.value;
   }
   return out;
+}
+
+/* ── R5 slice E3 (WP-6.6): the User's see/reset on the learned weights ──────
+ *
+ * PRD 5.6 L367: the plan-learner weights are entries "the User can see, edit
+ * or reset". Memory entries already have the page (/api/memory); the numeric
+ * weight itself needs the same visibility and the reset. The "only the Weekly
+ * Reviewer writes" rule exists to stop OTHER AGENTS inventing weights — the
+ * household's own human resetting what was learned about them is a control,
+ * not a write: these paths delete rows, never author values, and they require
+ * no agent run because no agent is allowed on them at all.
+ */
+
+export interface UserWeightView extends WeightView {
+  recipeId: string | null;
+  /** Null when the recipe is gone from the box; the weight then simply never
+   *  matches a candidate, but the User still sees and can clear it. */
+  recipeName: string | null;
+}
+
+/** The weights section of "What your planner knows": recipe ids resolved to
+ *  titles at read time (same rule as listMemory — stored rows never carry
+ *  free text about a dish). Sorted by name so the page reads as a list of
+ *  foods, not of UUIDs; unresolvable keys sort last by key. */
+export async function listWeightsForUser(db: Db, householdId: string): Promise<UserWeightView[]> {
+  const rows = await listScoringWeights(db, householdId);
+  const ids = rows
+    .map((r) => recipeIdFromWeightKey(r.key))
+    .filter((v): v is string => !!v);
+  const titles = new Map<string, string>();
+  if (ids.length > 0) {
+    const found = await db
+      .select({ id: recipeTable.id, title: recipeTable.title })
+      .from(recipeTable)
+      .where(inArray(recipeTable.id, ids));
+    for (const f of found) titles.set(f.id, f.title);
+  }
+  const views = rows.map((r): UserWeightView => {
+    const recipeId = recipeIdFromWeightKey(r.key);
+    return { ...r, recipeId, recipeName: recipeId ? titles.get(recipeId) ?? null : null };
+  });
+  return views.sort((a, b) => (a.recipeName ?? a.key).localeCompare(b.recipeName ?? b.key));
+}
+
+/** Forget ONE learned weight (the key goes back to the default — no row means
+ *  weight 1.0). Returns how many rows disappeared (0 = unknown key). */
+export async function resetScoringWeight(db: Db, householdId: string, key: string): Promise<number> {
+  const deleted = await db
+    .delete(scoringWeight)
+    .where(and(eq(scoringWeight.householdId, householdId), eq(scoringWeight.key, key)))
+    .returning({ key: scoringWeight.key });
+  return deleted.length;
+}
+
+/** Forget ALL learned weights for this household (the planner returns to
+ *  purely-default ordering from the next draft on). */
+export async function resetAllScoringWeights(db: Db, householdId: string): Promise<number> {
+  const deleted = await db
+    .delete(scoringWeight)
+    .where(eq(scoringWeight.householdId, householdId))
+    .returning({ key: scoringWeight.key });
+  return deleted.length;
 }
