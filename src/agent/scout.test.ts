@@ -63,6 +63,7 @@ describe("ScoutAgent", () => {
       author: "Chef John",
       sourceUrl: "https://example.com/grilled-chicken",
       parseMethod: "markup",
+      kcalPerServing: null, // WP-7.1 field: source states nothing; scout never reads it
       warnings: [],
     };
 
@@ -85,6 +86,7 @@ describe("ScoutAgent", () => {
       author: "Grandma's Recipe",
       sourceUrl: "https://example.com/peanut-butter-cookie",
       parseMethod: "markup",
+      kcalPerServing: null, // WP-7.1 field: source states nothing; scout never reads it
       warnings: [],
     };
 
@@ -107,6 +109,7 @@ describe("ScoutAgent", () => {
       author: "Thai Chef",
       sourceUrl: "https://example.com/pad-thai",
       parseMethod: "markup",
+      kcalPerServing: null, // WP-7.1 field: source states nothing; scout never reads it
       warnings: [],
     };
   });
