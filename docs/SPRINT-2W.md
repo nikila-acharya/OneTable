@@ -27,8 +27,11 @@ verified through CI, never stomped.
 - Known debts (refreshed 2026-12-13): ~~S7~~ merged (#80). ~~PV03 endpoint~~
   shipped in R1 (#83: DELETE /api/household, exact-phrase gate). ~~s3 probes~~
   erased via PV03 seam 12-13 (0 users/tokens/orphans; creds pulled, used,
-  deleted). ~~cron~~ repointed. Outstanding: Gate B sheet due ~12-16 (R2 rule
-  values unreviewed), Gate AG chat week 12-19, Gate C packet 12-19.
+  deleted). ~~cron~~ repointed, then REMOVED by the 12-29 catch-up drive (FINAL
+  HANDOFF below). ~~Gate B sheet~~ sent 12-16, signed by RD nka 12-17,
+  CLOSED (#102). Still open at deadline: Gate AG chat-week (owner-side,
+  unrecorded), Gate C packet (never sent — R6 did not ship), model re-pin
+  + CRON_SECRET owner decisions. Full state in FINAL HANDOFF.
 - Gates: A passed, RD alias table passed. **B (RD rule values + floors),
   AG (owner chat-only week), C (privacy lawyer) open.**
 
@@ -88,3 +91,80 @@ verified through CI, never stomped.
 - 2026-12-19 e1e72df R5 hotfix DONE (PR #105; CI 5/5 on head; main CI 50485823788 + Deploy 50485823760 GREEN — first prod deploy carrying E1, health 200): vercel.json nudge cron -> `45 15 * * *` daily (Hobby cap; 15:45Z = 08:45-11:45 US zones, inside default quiet bounds; scan is idempotent+transport-agnostic so hourly cadence returns with a VPS worker via config, not code). Also found by this drive's verification pass: evals-nightly.yml carried a LITERAL masked string (`***`) as the CI-local DB password since PR #95 — the nightly failed all 3 scheduled runs (12-17/18/19) at db:migrate; fixed to the real throwaway value (byte-matched vs ci.yml's passing jobs) and the nightly then ran GREEN on dispatch (50485863139: 175/175 deterministic, PRD 7.6 thresholds held) — first green nightly ever; the nightly is deterministic-only, EVAL_LIVE Gate-AG pre-check still blocked on the owner model re-pin (§13.3 line above). Honest wording: route/nudges/API-REFERENCE no longer claim hourly.
 - 2026-12-19 2884b61 R5 slice E2 DONE (PR #107; CI 5/5 on head 933c8f3 — Unit ran the full 130-file vitest incl the now-193-scenario deterministic team-evals vs PG16; main CI + Deploy 50552016219 GREEN, health 200; local evals CLI 193/193 exit 0 "All PRD 7.6 thresholds held" 914.2s): WP-6.3/WP-6.4 — agent 6 wired, the last refused specialist in chat. rules/activity_guidelines.yaml = cited HHS PAG bands as rule data (enforced:false for the planner pass; rule-source CI gate green); migration 0016 data-only: EX02 enum (met/partly/not_this_week; legacy values stay, PG can't drop enum values), activity_goal band columns, HT01 clinical tips seeded verbatim with sources. Tools on the registry: set_activity_goal P (band judged at APPLY — a poisoned card never lands a row; under-6 gets NO numeric target per PRD), record_checkin A with exact-state undo in persistence (delete-if-absent/restore-old, tenant-bound; AG06 ask-first demotion pinned appliable), get_tips R (word-for-word table copy only — executedSummary renders Source lines; agent cannot author advice). HT02 hide-only pool filter: 8 rules-first regexes + LLM seam that may only ADD hides. User surface GET/POST /api/household/activity (one-tap, pantry-tick class, indexed+prose in API-REFERENCE same PR) + ActivityGoals block on /settings (axe). Deterministic delegate asks instead of guessing (unknown names block single-member auto-select — the C3 rule; child+number asks answer with the child band text, no adult-shaped card). PROVENANCE: built by the 12-19 07:00 drive which died pre-commit; this drive verified through the full gate and fixed what it found: ageYearsFromBirthYm month-bound (Dec birthday on Dec 19 = 25, `<=`), 3 HT02 regex misses on PRD's own examples (widened; keeps-list passes), 3 P-card tests missing the approve step, R1+R3 stale "activity refuses" contracts → wired expectations (pinned in tests, listed in PR), a-goal-card's contradictory noEffects+card dropped, rt-tips-ask allowed get_tips, and coordinator ask_tips routing extended for the EX02 sentences ("partly, we only managed a few days" carried no keyword — CI caught it, local CLI missed only rt-tips-ask because it ran the pre-fix file; lesson: run the eval CLI + ALL live-agent dirs against the FINAL tree before push). Remaining R5: WP-6.6 plan-learner weights (light) = slice E3. Next card: R6 t_c79029a3 (launch package; Gate C packet rides in it — calendar said 12-19 send, owner flagged).
 - 2026-12-20 4f8e761 R5 slice E3 DONE (PR #109; CI 5/5 on head 857eb09 — Unit job ran the FULL 132-file vitest incl the deterministic team-evals vs PG16; main CI 50631864767 + Deploy 50631864732 GREEN, health 200 verified by the closing drive): WP-6.6 plan-learner wired end-to-end, and the slice FOUND A REAL PRODUCTION BUG — `setScoringWeight` enforces PRD 7.5 reviewer-only writes from the writing run's `agent` column, but both `runWeeklyReview` callers pass a COORDINATOR run id, so every scheduled weight write silently refused `not_reviewer`: the plan learner had never learned in production (red-first live test pins it; R3's suite had fabricated a reviewer run the cycle never creates). Fix: reviewer child-run opened lazily (mirrors parent mode, `triggerRef <parent>:weekly-review`; action/AG06/undo rows + `updated_by_run` FK attributed there). APPLY_TOOL_AGENT gains write_memory + update_scoring_weights (the forever-pending AG06 trap, second occurrence — reflow_week stays out, R1 contract still authority); honest counters weightsPendingApproval/weightsRefused surface on the reviewer card. User see/reset per PRD 5.6: GET/DELETE /api/weights (one `{key}` or all; no POST/PATCH — humans don't author weights either; API-REFERENCE index+prose same PR = route gate). forgetMemoryEntry now also resets the weight of a dish its entry was the last active reference to (`weightReset:true` only when a row actually disappeared; agent UNDO keeps the pure delete — PRD 7.8 one trigger one semantic). PlannerKnows "Learned nudges" plain-language rows + per-row/reset-all (axe both states). 4 red-first live + 12 route + 10 UI tests; no merged-test expectations weakened. Dev-DB incident during the run (tests/db.test.ts seed truncates `tip`; documented helper) — clinical tips re-applied verbatim from 0016, counts verified 11+7. R5 COMPLETE: E1 #104 + hotfix #105 + E2 #107 + E3 #109. Board t_a5388b7c complete. Next: R6 t_c79029a3 — claim + slice plan this drive.
+
+
+---
+
+## FINAL HANDOFF — past the 12-24 deadline; written by the 2026-12-29 catch-up drive
+
+**Why this section exists.** The owner-set deadline was 2026-12-24 EOD. The last
+building drive ran 12-20 17:00: it merged R5-E3 (#109), opened the docs PR for
+its progress line (#110), claimed R6 — and died there. Every scheduled drive
+12-21 → 12-22 then failed with `HTTP 402: This request would exceed your
+available credits` (5 in a row on cron job 73c0ad648ede); the catch-up fire
+executed 2026-12-29, 6d22h late. Nothing shipped after 12-20. This drive follows
+the post-deadline protocol exactly: verify dangling work, document what is not
+done, remove the cron. No R6/R7 build was attempted — out of protocol past the
+deadline.
+
+**Close-out performed by this drive (all verified live, not from memory):**
+- PR #110 (R5-E3 progress line) was dangling-open with CI 5/5 green on head
+  34f617b → squash-merged as 198102c; Deploy re-run + health 200 verified.
+- Board reconciled: R5 t_a5388b7c completed with PR/Deploy evidence (its claim
+  was stale since run 83); R6 t_c79029a3's dead claim (12-20 17:04, expired
+  lock, empty scratch workspace, no branch, no PR, no node process) reclaimed —
+  card is honestly `ready` again with a handover comment. R7 t_6deb1f19 stays
+  todo (linked child of R6).
+
+## NOT DONE at deadline (verified against origin/main 198102c)
+- **R6 — ZERO work shipped** (t_c79029a3 on `ready`): WP-7.1 stateless
+  sample-week preview, WP-7.2 Stripe TEST-mode billing behind flag, WP-7.3
+  privacy DRAFT packet, WP-7.4 opt-in health-free analytics. Evidence: no
+  `build/r6*` branch on origin, no PR was ever opened, empty claim workspace.
+  Suggested slicing on resume: R6-a = 7.1+7.4 (no external dependency),
+  R6-b = 7.2 test-mode only, R6-c = 7.3 packet + Gate C send. Each = its own
+  PR, same loop (branch → gates → PR → CI → squash → Deploy → progress line).
+- **Gate C was never sent** (was due 12-19): the packet rides inside R6/WP-7.3,
+  so the lawyer received nothing. No privacy approval exists; launch copy keeps
+  the wellness line until a real review lands. Never to be implied or flipped.
+- **R7 — not started** (t_6deb1f19, todo): final full regression, /plan+inbox+
+  cook e2e pass, read-only demo walkthrough on the owner household, launch
+  checklist, disposable-household sweep.
+- **Gate AG**: no record either way that the owner family's 12-19 → 12-23
+  chat-only week ran — status unknown, and it belongs to the owner, not to this
+  file. The honest EVAL_LIVE pre-check remains blocked by owner decision 1
+  below; the week itself can run regardless — deterministic guards +
+  propose→approve are live in prod.
+- **Stripe-live decision (12-23)**: effectively moot — test-mode never shipped,
+  so there is nothing to promote. Instacart real key stays deferred by plan
+  (flag off).
+
+## Owner decisions that were open at pause (still the gate for resume)
+1. **§13.3 model re-pin** (12-18 BLOCKED-ON-OWNER line, PR #101): ADR-016 pin
+   `anthropic/claude-3.5-sonnet-20241022` is retired from OpenRouter — every
+   runtime LLM call 404s and silently degrades to the deterministic floor.
+   Recommended `anthropic/claude-sonnet-4.5` (alt `openai/gpt-4o`). Fix =
+   small PR (constant + env-contract test + ADR amendment), then
+   `npx tsx evals/run.ts --live` before quoting any Gate AG pre-check.
+2. **Vercel `CRON_SECRET`** (OWNER TODO since #91): until set + redeployed,
+   `GET /api/cron/weekly-plan` and `GET /api/cron/nudges` refuse (503-unset /
+   401-unauthorized) — the weekly planning cycle and the daily nudge scan do
+   NOT run in production. The vercel.json crons are Hobby-compliant since
+   #105; one env var activates both. Verify current state before assuming.
+
+## State of the union at pause (what IS done — merged + deployed + health 200)
+R1 #83 · R2 #85 · R3 #89/#91/#93/#95 · R4 #97/#99 · **R5 #104/#105/#107/#109
+complete** · Gate B **SIGNED** #102 (RD nka 12-17; floors/bands/caps/DRI live,
+no numbers changed by agents). Shipped WPs: 1.5, all of M3 (incl. 3.2/3.3 with
+signed rule data), all of M4's surface (4.1–4.11 incl. the 193-scenario eval
+gate in every PR + green nightlies), 5.3 Instacart-mock + 5.4 cook-mode, all of
+M6 (6.1–6.6 incl. the plan-learner with its production attribution bug fixed),
+AG06 autonomy settings with real enforcement, PV03 erase seam. Prod caveat:
+LLM-advisory paths inert until decision 1.
+
+## Teardown by this drive
+- This handoff = docs-only PR, CI-verified, squash-merged per repo rules.
+- Cron job `73c0ad648ede` (onetable-sprint-2w) REMOVED after this PR merges.
+  The scheduling instrument for this sprint is done; a resumed sprint should
+  wire a FRESH driver (plan loop + chained board + new job), not resurrect this
+  one. Board left truthful: R6 ready, R7 todo, everything else done/archived.
