@@ -26,6 +26,11 @@ type BudgetStatus = NonNullable<import("@/agent/coordinator").CoordinatorRespons
 import { createTeamDelegate } from "./team";
 import { autonomyOverridesFrom, loadAgentSettings } from "./settings";
 import {
+  anyBudgetConfigured,
+  BUDGET_REFUSAL_COPY,
+  householdBudgetState,
+} from "./budget";
+import {
   conversationFor,
   finishRun,
   guardianMembersFor,
@@ -52,6 +57,8 @@ export interface ChatTurnResult {
   approvalIds: string[];
   blocked: boolean;
   paused?: boolean;
+  /** WP-7.2: this month's agent token budget is spent (NF-10 refusal). */
+  budgetExceeded?: boolean;
   delegationsSummary: DelegationSummary | null;
   budgetStatus: BudgetStatus | null;
 }
@@ -93,6 +100,35 @@ export async function runChatTurn(
       delegationsSummary: null,
       budgetStatus: null,
     };
+  }
+
+  // WP-7.2 (M7): the monthly per-tier token budget, next to the pause switch
+  // for the same NF-10 reason — over budget the app answers WITHOUT the
+  // agent and says so, deterministically, before any run or LLM call exists.
+  // Env unset (the deployed default) = no cap and no extra query.
+  if (anyBudgetConfigured()) {
+    const budget = await householdBudgetState(db, householdId);
+    if (budget?.exceeded) {
+      const conversationId = await conversationFor(db, householdId);
+      await recordMessage(db, { conversationId, householdId, role: "user", content: message });
+      await recordMessage(db, {
+        conversationId,
+        householdId,
+        role: "assistant",
+        content: BUDGET_REFUSAL_COPY,
+      });
+      return {
+        runId: null,
+        message: BUDGET_REFUSAL_COPY,
+        cards: [],
+        approvalId: null,
+        approvalIds: [],
+        blocked: false,
+        budgetExceeded: true,
+        delegationsSummary: null,
+        budgetStatus: null,
+      };
+    }
   }
 
   const conversationId = await conversationFor(db, householdId);

@@ -40,6 +40,8 @@ import {
 import type { Db } from "../db";
 import { buildTeamRegistry, runWeeklyReview } from "./team";
 import { autonomyOverridesFor, loadAgentSettings } from "./settings";
+import { budgetStateForTier } from "./budget";
+import type { Tier } from "../tier/limits";
 import { startRun, finishRun, guardianMembersFor, recordGuardianDecision } from "./persistence";
 import { AgentRuntime } from "@/agent/runtime";
 import { SafetyGuardian } from "@/agent/safety-guardian";
@@ -64,6 +66,9 @@ const WEEKLY_TRIGGER_PREFIX = "weekly-plan:";
 export type WeeklyCycleCode =
   | "ran"
   | "agent_paused"
+  /** WP-7.2: the household's monthly agent token budget is spent — the cycle
+   *  writes nothing and the app keeps working by hand (NF-10). */
+  | "agent_budget_exceeded"
   | "not_due"
   | "already_ran"
   | "planner_refused"
@@ -108,6 +113,7 @@ export async function runWeeklyPlanningCycle(
   const [hh] = await db
     .select({
       id: householdTable.id,
+      tier: householdTable.tier,
       timezone: householdTable.timezone,
       agentPaused: householdTable.agentPaused,
     })
@@ -151,6 +157,16 @@ export async function runWeeklyPlanningCycle(
     .orderBy(desc(agentRun.createdAt))
     .limit(1);
   if (recent) return { ...base, code: "already_ran", occurrenceDate: occ!.localDate, runId: recent.id };
+
+  // WP-7.2: due and unserved — the LAST thing checked before a scheduled run
+  // spends any tokens is the household's monthly agent budget (NF-10: over
+  // budget the cycle writes nothing at all — no run row, no cards — and the
+  // manual app is untouched). Placed after already_ran so a household whose
+  // occurrence was served before the cap bit it still reports honestly.
+  const budget = await budgetStateForTier(db, householdId, hh.tier as Tier, { now: at });
+  if (budget.exceeded) {
+    return { ...base, code: "agent_budget_exceeded", occurrenceDate: occ!.localDate };
+  }
 
   const runId = await startRun(db, {
     householdId,

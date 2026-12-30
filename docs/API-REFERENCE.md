@@ -14,9 +14,11 @@ storage-backed so PV03 erasure reaches it.
 
 ## Authentication
 
-Every route below except `GET /api/health`, `GET /api/monitoring/status` and
-`POST /api/sample/week` calls `requireUser()`
-(`src/lib/auth`), which resolves the session cookie to an `AuthContext`:
+Every route below except `GET /api/health`, `GET /api/monitoring/status`,
+`POST /api/sample/week` and `POST /api/billing/webhook` calls `requireUser()`
+(`/api/billing/webhook` is authenticated by the Stripe signature, not a
+session — see its section), which resolves the session cookie to an
+`AuthContext`:
 
 ```ts
 { userId: string; email: string; householdId: string }
@@ -59,6 +61,9 @@ routes whose contract is defined by their handler and tests.
 | `/api/approvals` | GET | yes |
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
+| `/api/billing/checkout` | POST | yes |
+| `/api/billing/status` | GET | yes |
+| `/api/billing/webhook` | POST | yes |
 | `/api/consent` | GET, POST | no |
 | `/api/cron/nudges` | GET | yes |
 | `/api/cron/weekly-plan` | GET | yes |
@@ -652,6 +657,64 @@ Statuses: 200 `{ok:true, weekStart, seed, ruleSetVersion, floorsReviewed,
 rationale, meals[], links[]}` · 200 `{ok:false, error:"planner_refused"|"no_starter_library", …}`
 (the links outcomes still ride along) · 400 `invalid_request` /
 `too_many_links` / `invalid_seed` · 500 `rules_unavailable`.
+
+## POST /api/billing/checkout
+
+**WP-7.2 (M7, R6 slice F2) — Stripe TEST-mode Checkout, flag-off by default.**
+
+Session-authenticated. Body: `{}`. Creates a Stripe subscription-mode
+Checkout session for the household plan (`STRIPE_PRICE_HOUSEHOLD`) with the
+household's id riding BOTH `client_reference_id` and
+`subscription_data.metadata.household_id`, and returns
+200 `{url, sessionId}` — the browser follows `url`; Stripe's own hosted form
+collects the test card. NOTHING tier-shaped happens on this call: the flip is
+webhook-only. `success_url`/`cancel_url` come from the request origin
+(`/settings?billing=success|cancelled`).
+
+Statuses: 200 · 401 `unauthenticated` · 404 `household_not_found` · 409
+`already_subscribed` (idempotence in the refusal direction — no second
+subscription) · 503 `billing_disabled` (flag off) / `billing_not_configured`
+(`{error, missing:[VAR_NAMES]}` — names only, never values) /
+`billing_live_keys_not_approved` (§13.3: an `sk_live_` key is refused by CODE
+until the owner's live-billing decision; the deferred-12-23 choice cannot be
+overtaken by configuration) · 502 `billing_upstream` (Stripe rejected the
+request; its message is never forwarded).
+
+## POST /api/billing/webhook
+
+**The ONLY writer of `household.tier` outside the DB — agents and user
+requests cannot change billing state (PRD X-level; the `tier/service.ts`
+comment names this route as the webhook half).**
+
+Auth is the Stripe signature, not a session: raw body + `stripe-signature`
+header verified by `constructEvent` (real SDK; no hand-rolled crypto here).
+Handled: `checkout.session.completed` (mode=subscription, payment_status=paid)
+-> tier `household` + store `household.stripe_customer_id`;
+`customer.subscription.deleted` -> tier `free`. Unknown events and events for
+erased households are 200-and-ignored (non-200 makes Stripe retry forever; a
+deleted household must not resurrect a row).
+
+Statuses: 200 `{received:true, event, action:"tier_household"|"tier_free"|"ignored"}` ·
+400 `bad_signature` · 503 `billing_disabled` / `billing_not_configured` /
+`billing_live_keys_not_approved`. Replays are safe: both writes are idempotent
+sets.
+
+## GET /api/billing/status
+
+Session-authenticated. The honest read of the billing + budget surface for
+the signed-in household — no values, names and booleans only:
+
+```
+{ tier: "free"|"household",
+  billing: { enabled, configured, liveKeysBlocked, missing: [VAR_NAMES] },
+  agentBudget: { cap, used, exceeded } }   // cap: null = no monthly cap configured
+```
+
+`agentBudget.used` is the household's own `agent_run` token sum for the
+current UTC calendar month (WP-7.2 per-tier caps
+`AGENT_MONTHLY_TOKEN_BUDGET_FREE` / `_HOUSEHOLD`, §10.4 names; unset = no
+cap; over-cap chat answers the deterministic NF-10 refusal and the weekly
+cycle reports `agent_budget_exceeded` without writing).
 
 ## GET /api/approvals
 

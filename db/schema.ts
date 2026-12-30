@@ -326,6 +326,10 @@ export const household = pgTable('household', {
   timezone: text('timezone').notNull().default('UTC'), // IANA tz name
 
   agentPaused: boolean('agent_paused').notNull().default(false),
+  // WP-7.2 (M7): Stripe TEST-mode billing. Nullable — billing is a flag-off
+  // feature until the owner configures test keys, and PV03 erasure deletes
+  // these with the household row (they live ON the row, not in any cache).
+  stripeCustomerId: text('stripe_customer_id'),
 
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 
