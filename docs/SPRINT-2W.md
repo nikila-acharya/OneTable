@@ -48,6 +48,26 @@ verified through CI, never stomped.
 | R6 | Launch package: sample-week preview (stateless, no account), Stripe TEST-mode billing behind flag, self-hosted health-free analytics (opt-in), privacy policy DRAFT packet for lawyer | 7.1–7.4 | Stripe live keys (owner, after test-mode passes) |
 | R7 | Final: full regression, /plan+inbox+cook e2e, prod demo walkthrough on owner household (read-only), launch checklist; remove cron; handoff summary | §15 metrics table | — |
 
+## FINAL WEEK — owner instruction 2026-12-29: "wrap up this whole project this week"
+Build-complete target **Fri 2027-01-02** (Jan 1 is a holiday buffer day). Two drives/day
+(07:00, 17:00) + supervising sessions; no new scope — the remaining chain closes:
+
+| when | what | who |
+|------|------|-----|
+| Wed 12-30 07:00 | R6 slice F2 — WP-7.2 Stripe TEST-mode billing + tier budgets, flag-off by default | drive |
+| Wed 12-30 17:00 | R6 slice F3 — WP-7.4 self-hosted, health-free, opt-in analytics; R6 board complete | drive |
+| Thu 12-31 07:00 | R7 part 1 — full regression: whole vitest, e2e incl. /plan + /sample snapshots, team-evals 193, rule-source/banned-copy; launch checklist PR | drive |
+| Thu 12-31 17:00 | R7 part 2 — demo walkthrough on a disposable household end-to-end (onboard -> plan -> edit -> grocery -> check-off -> sample page), erase ALL disposables (owner: re-provision .vercel/.produrl first!), write final HANDOFF summary, REMOVE cron | drive + owner creds |
+| Fri 12-Jan-1 | buffer + supervising fixes only | — |
+| Fri 1-2 owner eve | OWNER: 10-min Stripe test-mode walkthrough on prod; then Stripe-live decision (keys or explicit defer) | owner |
+| Fri 01-02 start | OWNER: Gate AG chat-only week begins (family, ends 01-08) — the week itself is owner-evidence, cannot compress | owner |
+
+**What "wrapped up" means Jan 2:** every engineerable WP merged + deployed + demoed,
+cron removed, HANDOFF section in this file, zero disposable data in prod.
+**What will NOT close by Jan 2 (externals, correctly):** Gate AG needs its 7 days
+(starts 01-02); Gate C needs counsel's red-lines (owner forwarded 12-29; app stays
+pre-launch copy until the REVIEWED stamp). Nothing else open.
+
 ## Owner-gate calendar (blocking, owner-time only)
 - **12-16**: Gate B packet (floors + rule values + time caps, same sheet format
   as the alias review) sent to Telegram. Owner is the RD — ~30 min.
