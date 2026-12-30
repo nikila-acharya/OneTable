@@ -14,8 +14,8 @@ storage-backed so PV03 erasure reaches it.
 
 ## Authentication
 
-Every route below except `GET /api/health` and `GET /api/monitoring/status`
-calls `requireUser()`
+Every route below except `GET /api/health`, `GET /api/monitoring/status` and
+`POST /api/sample/week` calls `requireUser()`
 (`src/lib/auth`), which resolves the session cookie to an `AuthContext`:
 
 ```ts
@@ -93,6 +93,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/recipes/import` | POST | no |
 | `/api/recipes/manual` | POST | no |
 | `/api/recipes/review` | GET | no |
+| `/api/sample/week` | POST | yes |
 | `/api/signup` | POST | no |
 | `/api/sources` | GET, POST | no |
 | `/api/sources/[id]/website` | POST | no |
@@ -619,6 +620,38 @@ clearing what was learned about your household is a control, not an action an
 agent needs permission for. 401 without a session.
 
 ---
+
+## POST /api/sample/week
+
+The pre-signup sample week (WP-7.1, PRD 5.7) — the third route that answers
+without a session (see Authentication above), deliberately: it is what a
+visitor sees before any account exists (`/sample`).
+
+Body: `{ "urls": ["https://…"], "seed"?: 0…2147483646 }` — at most **3** links,
+each ≤2048 chars, deduplicated; `seed` pins the planner's draw so
+"Try another sample week" can reshuffle.
+
+Behaviour, all in memory (`src/lib/sample/week.ts`):
+
+- Each link goes through the same robots-aware, rate-limited fetcher and
+  schema.org parser the household importer uses; social platforms are refused
+  before any network call. A link is `included` only when the page itself
+  states calories per serving (`nutrition.calories`); a link that doesn't is
+  reported `unbanded` with that reason and is **not** given an invented
+  number. `inWeek` on an included link answers whether the draw actually
+  used it (bands and RD-signed time caps still decide).
+- The pool is the visitor's links (2x draw weight, so they lead the week)
+  plus the shared starter library, planned by the same `MealPlannerAgent`
+  and the same reviewed rule values a real household gets (Gate B, #102).
+- No account, no session, no writes: the request reads the starter rows and
+  returns a week. Nothing about the visitor persists past the response
+  (`Cache-Control: no-store`). No health data is collected — the demo plans
+  for one fixed neutral adult profile.
+
+Statuses: 200 `{ok:true, weekStart, seed, ruleSetVersion, floorsReviewed,
+rationale, meals[], links[]}` · 200 `{ok:false, error:"planner_refused"|"no_starter_library", …}`
+(the links outcomes still ride along) · 400 `invalid_request` /
+`too_many_links` / `invalid_seed` · 500 `rules_unavailable`.
 
 ## GET /api/approvals
 

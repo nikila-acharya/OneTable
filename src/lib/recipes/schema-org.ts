@@ -15,6 +15,16 @@ export interface ParsedRecipe {
   author: string | null;
   sourceUrl: string;
   parseMethod: "markup";
+  /**
+   * WP-7.1: calories ONLY when the page's own NutritionInformation states
+   * them (schema.org's `nutrition.calories`, which is per serving). A page
+   * that states nothing yields null — the sample week then excludes the dish
+   * from banding rather than invent a figure (PRD 13.2: never invent
+   * thresholds; pool.ts's `no_nutrients` is the same honesty rule).
+   * Absent from household import: `saveParsedRecipe` persists nutrition via
+   * the USDA rollup, not from markup, so nothing reads this on that path.
+   */
+  kcalPerServing: number | null;
   warnings: string[];
 }
 
@@ -110,6 +120,41 @@ export function flattenSteps(value: unknown, depth = 0): string[] {
   return [];
 }
 
+/**
+ * WP-7.1: per-serving kcal as STATED by the page's own nutrition block.
+ * `nutrition.calories` arrives as a number, a string ("230", "230 calories",
+ * "230kcal") or a QuantitativeValue ({ "@value": 230 }). Anything we cannot
+ * read as a plain number, or that is implausibly small/large for one serving,
+ * yields null — the caller then treats the dish as unbanded rather than
+ * guessing. Never derived from ingredients; never invented.
+ */
+export function statedCaloriesPerServing(nutrition: unknown): number | null {
+  let node: unknown = nutrition;
+  if (Array.isArray(node)) node = node[0];
+  if (node !== null && typeof node === "object") {
+    // NutritionInformation may wrap the value itself as a QuantitativeValue
+    // ({ calories: { "@value": "540" } }) — unwrap at most two levels.
+    for (let i = 0; i < 2; i++) {
+      const rec = node as Record<string, unknown>;
+      const inner = rec["@value"] ?? rec.value ?? rec.calories;
+      if (inner === undefined) break;
+      node = inner;
+      if (typeof node !== "object" || node === null) break;
+    }
+  }
+  if (typeof node === "string") {
+    const m = /(\d+(?:\.\d+)?)/.exec(node);
+    node = m ? Number(m[1]) : null;
+  }
+  if (typeof node !== "number" || !Number.isFinite(node)) return null;
+  const kcal = Math.round(node);
+  // A stated serving under ~40 kcal or over 3000 kcal is a units mistake or a
+  // whole-recipe figure pasted into a serving field; refuse it instead of
+  // letting it skew (or blank) a band in front of a visitor.
+  if (kcal < 40 || kcal > 3000) return null;
+  return kcal;
+}
+
 /** First readable text from a value that may be a string, an object with a name, or a list of either. */
 function firstText(value: unknown): string | null {
   const items = Array.isArray(value) ? value : [value];
@@ -130,6 +175,8 @@ function toRecipe(node: Record<string, unknown>, sourceUrl: string): ParsedRecip
   const cook = isoDurationMinutes(node.cookTime);
   let total = isoDurationMinutes(node.totalTime);
   if (total === null && (prep !== null || cook !== null)) total = (prep ?? 0) + (cook ?? 0) || null;
+  const kcalPerServing = statedCaloriesPerServing(node.nutrition);
+  if (node.nutrition !== undefined && kcalPerServing === null) warnings.push("nutrition data on the page was not a readable calorie figure");
   return {
     title: cleanRecipeTitle(node.name),
     ingredients,
@@ -143,6 +190,7 @@ function toRecipe(node: Record<string, unknown>, sourceUrl: string): ParsedRecip
     author: firstText(node.author),
     sourceUrl,
     parseMethod: "markup",
+    kcalPerServing,
     warnings,
   };
 }

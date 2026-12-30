@@ -6,6 +6,11 @@ export default function Home() {
         <div className="wordmark">OneTable</div>
         <p className="muted">One plan for everyone, from food you already love.</p>
         <p>
+          <a className="link" href="/sample">
+            See a sample week — no account needed ›
+          </a>
+        </p>
+        <p>
           <a className="link" href="/chat">
             Chat with your household agent ›
           </a>
