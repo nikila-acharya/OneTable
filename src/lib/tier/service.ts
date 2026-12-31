@@ -6,6 +6,7 @@
 import { eq, sql } from "drizzle-orm";
 import { household, member } from "../../../db/schema";
 import type { Db } from "../db";
+import { trackEventSafe } from "../analytics/track";
 import { MEMBER_LIMIT, TierLimitError, type Tier } from "./limits";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -32,4 +33,7 @@ export async function assertMemberCapacity(tx: Tx, householdId: string): Promise
  */
 export async function setHouseholdTier(db: Db, householdId: string, tier: Tier): Promise<void> {
   await db.update(household).set({ tier }).where(eq(household.id, householdId));
+  // WP-7.4 (§15 Funnel): the ONLY tier writer, so tier_changed here covers
+  // both the billing webhook flip and anything else that ever changes tier.
+  await trackEventSafe(db, householdId, "tier_changed", { to: tier });
 }

@@ -3,6 +3,7 @@
 /** The Groceries tab (WP-5.2): the merged aisle list for the accepted week. */
 import { useCallback, useEffect, useState } from "react";
 import { GroceryList, type GroceryView } from "@/components/grocery/GroceryList";
+import { ScreenTimeBeacon } from "@/components/ScreenTimeBeacon";
 import "./groceries.css";
 
 type State = "loading" | "ready" | "no-list" | "unauthenticated" | "error";
@@ -41,7 +42,7 @@ export default function GroceriesPage() {
     return <main className="ot-groceries-page"><p role="alert">Please sign in to see your groceries.</p><a className="link" href="/onboarding">Go to sign in ›</a></main>;
   if (state === "error")
     return <main className="ot-groceries-page"><p role="alert">We could not load your grocery list just now. Please try again.</p></main>;
-  if (state === "ready" && view) return <main className="ot-groceries-page"><GroceryList view={view} onChanged={load} instacartEnabled={instacartEnabled} /></main>;
+  if (state === "ready" && view) return <main className="ot-groceries-page"><ScreenTimeBeacon screen="list" /><GroceryList view={view} onChanged={load} instacartEnabled={instacartEnabled} /></main>;
 
   return (
     <main className="ot-groceries-page">

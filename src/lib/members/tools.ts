@@ -108,7 +108,7 @@ export function memberToolImplementations(db: Db, now: () => Date = () => new Da
         id = memberId;
         action = "updated";
       } else {
-        id = await createMember(db, call.householdId, profile.value as Required<NormalizedProfile> & NormalizedProfile, now());
+        id = await createMember(db, call.householdId, profile.value as Required<NormalizedProfile> & NormalizedProfile, now(), "agent");
         action = "created";
       }
       if (Object.keys(health.value).length > 0) await writeHealth(db, call.householdId, id, health.value);

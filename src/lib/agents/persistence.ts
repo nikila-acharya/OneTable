@@ -23,6 +23,7 @@ import {
 } from "../../../db/schema";
 import { decryptHealth } from "../../../db/crypto";
 import type { Db } from "../db";
+import { trackEventSafe } from "../analytics/track";
 import type { ActionLogEntry, AgentRole, ApprovalCard, RunMode } from "@/agent/runtime";
 import { revertUpdateScoringWeights, revertWriteMemory } from "./reviewer-tools";
 
@@ -179,7 +180,7 @@ export async function decideApproval(
   decision: "approve" | "decline",
 ): Promise<ApprovalOutcome> {
   const [row] = await db
-    .select({ id: approval.id, status: approval.status })
+    .select({ id: approval.id, status: approval.status, tool: approval.tool })
     .from(approval)
     .where(and(eq(approval.id, approvalId), eq(approval.householdId, householdId)));
   if (!row) return "not_found";
@@ -189,6 +190,11 @@ export async function decideApproval(
     .update(approval)
     .set({ status: decision === "approve" ? "approved" : "declined", decidedAt: new Date() })
     .where(eq(approval.id, approvalId));
+  // WP-7.4 (§15 "accepted with ≤3 edits"): the registry tool id is a
+  // manifest name, never proposal content; `edits` is deliberately absent
+  // until card editing exists — no fake zeros (§15 wants a baseline, not a
+  // flattering 0). See src/lib/analytics/events.ts.
+  await trackEventSafe(db, householdId, "approval_decided", { tool: row.tool, decision });
   return decision === "approve" ? "approved" : "declined";
 }
 
@@ -353,6 +359,9 @@ export async function undoAction(db: Db, householdId: string, actionId: string):
     .update(agentAction)
     .set({ undoneAt: new Date() })
     .where(eq(agentAction.id, actionId));
+  // WP-7.4 (§15 undo rate): only a SUCCESSFUL undo ticks — the failed/revert
+  // paths returned above, and a refused revert is not user regret.
+  await trackEventSafe(db, householdId, "agent_action_undone", { tool: found.a.tool });
   return "undone";
 }
 

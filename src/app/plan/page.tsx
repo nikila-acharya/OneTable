@@ -3,6 +3,7 @@
 /** The Plan tab: this household's editable week (MP02). */
 import { useCallback, useEffect, useState } from "react";
 import { PlanWeek, type PlanView } from "@/components/plan/PlanWeek";
+import { ScreenTimeBeacon } from "@/components/ScreenTimeBeacon";
 import "./plan.css";
 
 export default function PlanPage() {
@@ -31,6 +32,7 @@ export default function PlanPage() {
   if (state === "empty" || !plan)
     return (
       <main className="ot-plan-page">
+        <ScreenTimeBeacon screen="plan" />
         <h1>Meal plan</h1>
         <p className="muted">Nothing drafted for this week yet.</p>
         <button
@@ -51,5 +53,5 @@ export default function PlanPage() {
         <p aria-live="polite" role="status" className="ot-plan-msg">{notice}</p>
       </main>
     );
-  return <main className="ot-plan-page"><PlanWeek plan={plan} onChanged={load} /></main>;
+  return <main className="ot-plan-page"><ScreenTimeBeacon screen="plan" /><PlanWeek plan={plan} onChanged={load} /></main>;
 }

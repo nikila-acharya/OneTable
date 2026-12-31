@@ -127,6 +127,13 @@
       "when": 1798643813358,
       "tag": "0017_stripe_customer",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798668704403,
+      "tag": "0018_analytics",
+      "breakpoints": true
     }
   ]
 }

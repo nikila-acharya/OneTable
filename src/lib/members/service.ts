@@ -10,6 +10,7 @@ import { isChildAge } from "./age";
 import { assertMemberCapacity } from "../tier/service";
 import type { NormalizedProfile } from "./validation";
 import { MemberError, type MemberProfile } from "./types";
+import { trackEventSafe } from "../analytics/track";
 
 export interface AttendanceEntry {
   mealType: "breakfast" | "lunch" | "snack" | "dinner";
@@ -68,8 +69,9 @@ export async function createMember(
   householdId: string,
   p: Required<Pick<NormalizedProfile, "name" | "birthYm" | "sex" | "activityLevel">> & NormalizedProfile,
   now: Date,
+  via: "form" | "agent" = "form",
 ): Promise<string> {
-  return db.transaction(async (tx) => {
+  const memberId = await db.transaction(async (tx) => {
     await assertMemberCapacity(tx, householdId);
     const [row] = await tx
       .insert(member)
@@ -88,6 +90,10 @@ export async function createMember(
     if (p.dislikes?.length) await writePrefs(tx, id, "dislike", p.dislikes);
     return id;
   });
+  // WP-7.4 (§15 Setup): after commit; `via` distinguishes the onboarding form
+  // from the agent's create_or_update_member tool without touching payloads.
+  await trackEventSafe(db, householdId, "member_added", { via });
+  return memberId;
 }
 
 export async function updateMember(

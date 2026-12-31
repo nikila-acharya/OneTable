@@ -331,9 +331,49 @@ export const household = pgTable('household', {
   // these with the household row (they live ON the row, not in any cache).
   stripeCustomerId: text('stripe_customer_id'),
 
+  // WP-7.4 (M7): self-hosted, health-free analytics (NF-P2). OFF by default —
+  // nothing is recorded until the household opts in on /settings, and turning
+  // it back OFF deletes every stored event (the toggle route, not a promise).
+  analyticsOptIn: boolean('analytics_opt_in').notNull().default(false),
+
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 
 });
+
+
+
+/**
+ * WP-7.4 (M7) — the PRD Section 15 metric events, stored LOCALLY (NF-P2:
+ * self-hosted, event-level only, no health fields, no third-party SDK).
+ *
+ * The health-free guarantee is structural, not a scrub: `props` can only ever
+ * be built by `sanitizeProps` in src/lib/analytics/events.ts, which keeps
+ * whitelisted keys with enum/boolean/bounded-number values only — free text
+ * (names, titles, notes, any member word) has no representation that survives
+ * it, so there is no code path that can carry health data into this table.
+ * Cascades from household (PV03) like everything else.
+ */
+export const analyticsEvent = pgTable(
+  'analytics_event',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => household.id, { onDelete: 'cascade' }),
+
+    event: text('event').notNull(),
+
+    props: jsonb('props').$type<Record<string, unknown>>().notNull().default({}),
+
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+
+  },
+  (t) => [
+    index('analytics_event_household_idx').on(t.householdId, t.event, t.occurredAt),
+    index('analytics_event_event_idx').on(t.event, t.occurredAt),
+  ],
+);
 
 
 
