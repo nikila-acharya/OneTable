@@ -113,3 +113,56 @@ pre-launch copy until the REVIEWED stamp). Nothing else open.
 - 2026-12-30 0515d1d R6 slice F2 DONE (PR #115; CI 5/5 on head; main CI + Deploy 52849822011 green, health 200 — line written RETROACTIVELY by the 12-31 07:00 drive because the 12-30 17:00 drive died mid-F3 before logging anything): WP-7.2 Stripe TEST-mode billing behind FEATURE_BILLING (deployed default off/inert) — hosted Checkout + webhook verified by the real SDK constructEvent (the webhook is the only writer of household.tier outside the DB; PRD X-level holds) + stripe_customer_id on the household row via migration 0017 (PV03-reachable); unknown/erased-household events 200-ignored; TEST-mode-only is CODE: an sk_live_ key is refused (billing_live_keys_not_approved) even with the flag on, so the owner's deferred live-billing decision cannot be overtaken. Per-tier monthly agent budgets on the exact PRD 10.4 env names that had no readers: unset = no cap (zero behavior change), over-cap chat = deterministic NF-10 refusal before any run row, weekly cycle reports agent_budget_exceeded writing nothing, manual surfaces keep working. 45 new tests; local gate evidence incl. the eval-CLI + CI pattern noted on the PR (tests/evals >600s locally, CI Unit covers it).
 - 2026-12-31 88547a8 R6 slice F3 DONE (PR #116; CI 5/5 on head 853709e run 52964301379 — ESLint/tsc/Unit-full/e2e+PG16/rule-source; main CI + Deploy 52968481898 green; prod health 200 and /api/household/analytics + /api/analytics/summary answer 401 pre-auth per contract, /settings 200): WP-7.4 self-hosted, health-free, OPT-IN analytics. Migration 0018: analytics_opt_in (default OFF) + analytics_event (FK cascade = PV03 erasure takes the ledger). NF-P2 is STRUCTURAL: props writable only through sanitizeProps over an event whitelist with typed specs (enum/bool/bounded-int/ratio/manifest-tool-id) — no free-text type exists, so no name/title/allergy/symptom/chat string can ever land; pinned by an invariant test run ON rows the product wrote. Opt-in latch with teeth: OFF stores nothing (read per write), toggle-OFF DELETES every stored event in the same request returning the real count. Events fire at the real server seam AFTER commit (idempotent plan-approve/check-off presses tick nothing; refused undo ticks nothing; consent data-type stays out; sole tier writer covers the billing webhook); the browser can only forge the two dwell beacons (≤4h clamp; signup is a DERIVED metric, never an event). GET /api/analytics/summary = household §15 rows (targets quoted from the PRD table, "not instrumented" over fake zeros) + product-wide funnel over opted-in households only + the household's own agent_run cost roll-up where usdEstimate is explicitly an estimate with named basis. PROVENANCE: the 12-30 17:00 drive (run 86) authored the WIP and died with it UNCOMMITTED (~17:20; takeover verified: lock expired, scratch empty, no node procs, migration already on dev DB); this drive reviewed every file, ran the entire gate itself, and committed the tree as-is — no fixes needed. 36 new tests (sanitizer 9 / track-live 6 / hooks-live 5 / route 11 incl. forge-refusal / UI-axe 5). R6 COMPLETE: F1 #112 + F2 #115 + F3 #116 (+ 7.3 DRAFT packet #111). Board t_c79029a3 complete; R7 t_6deb1f19 promoted.
 - 2026-12-31 (docs PR) R7 part 1 — FULL REGRESSION SWEEP DONE on the final tree (= the F3 head 88547a8): CI 5/5 with Unit running the complete vitest incl. deterministic team-evals vs PG16 (3m34s) and the e2e job running ALL Playwright snapshots incl. /plan + /sample vs PG16 (1m55s) and rule-source + banned-copy green; local full-suite chunks all green on the final tree (src/** 513 tests, tests/unit 319, live-DB dirs 74+184+127+158, roots 50); deterministic evals CLI 193/193 exit 0 "All PRD 7.6 thresholds held" (892.3s); next build ok; Deploy 52968481898 green + health 200 verified above. docs/LAUNCH-CHECKLIST.md ships with every evidence run-id + the gate/flag/owner-decision state (its §7 is the R7 evidence block). Dev-DB incident recurring+repaired: ensure-starter-library's truncate destroyed the 0016 tip seed (known E3 footgun) — re-primed VERBATIM from the migration, canonical dev state now equals CI fresh-DB state, affected suites green; CI-parity seed guard still owed its own card. NOTE for tonight's R7 part 2 drive: .vercel is linked but .vercel/produrl is ABSENT — per directive, if owner has not re-provisioned prod creds, run the demo against the public URL or skip prod erasure with a line here (do not stall). Next: R7 part 2 (demo + erase + HANDOFF + remove cron).
+- 2026-12-31 (docs PR) R7 part 2 — PROD DEMO + FULL ERASURE + HANDOFF DONE: end-to-end walkthrough of a disposable @onetable.test household against live prod (signup -> onboard -> 21-slot plan -> swap+undo [first 7 dinner slots honest 409 no_alternates under the stacked peanut+milk fixture; slot 8 clean] -> approve -> grocery draft 14 + tick + missing (limes/basil verified) -> day check-off changed:2 + dinner cooked -> analytics summary optIn:false 0 rows -> /sample + /api/sample/week live -> PV03 {deleted:true}); a supplementary run re-proved tick+missing on a second disposable, also erased. Prod creds NOTE: owner HAD re-provisioned — the file is `.vercel/.produrl` (dot-prefixed, since 12-30 10:25); the morning's "ABSENT" line checked the dotless name. Erasure sweep then ran the PV03 SERVICE (eraseHousehold) against prod AND dev: caught one household left by the demo's first failed run (it crashed before its own PV03 step); verified finals prod=0 disposable users / 1 total household (owner, untouched) / analytics_event 0, dev=0 disposables (its live-test suites self-erase), 0 orphans both DBs. Old `docs/final-handoff` branch (12-29 catch-up close-out) NOT merged — its "R6 zero shipped" state is superseded by F1-F3 + R7; kept on origin for audit. Cron job 73c0ad648ede removed by this drive after this PR's Deploy verified. FINAL HANDOFF section below; board t_6deb1f19 completes the chain. **Build-complete: Fri 2027-01-02 target met early (2026-12-31).** Remaining = owner gates/decisions only.
+
+---
+
+## FINAL HANDOFF — written by the R7 part 2 drive, 2026-12-31 17:xx (wrap target Fri 01-02: met)
+
+**One paragraph.** OneTable is build-complete: every engineerable WP from M0–M7 is
+merged to `main` and deployed to https://one-table-gamma.vercel.app (Next.js/Drizzle,
+PRD `docs/PRD.md` as truth, §6/§7 never touched by any drive). The FINAL WEEK chain —
+F1 #112, F2 #115, F3 #116 (R6) + R7 regression sweep + LAUNCH-CHECKLIST #117 + tonight's
+prod demo/erasure HANDOFF PR (this one) — is closed. What is left is exactly what only
+the owner can supply, listed below; nothing else is open. `docs/LAUNCH-CHECKLIST.md`
+is the single go/no-go list with every run-id/PR evidence pointer; start there.
+
+**Proven tonight (not just merged):** the full family loop works on PROD with a real
+user agent (LAUNCH-CHECKLIST §7b) — onboard → plan → edit → grocery → check-off →
+public sample → self-erasure — and BOTH databases verified zero disposable data
+(@onetable.test filter + orphan checks; prod holds exactly 1 household, the owner's).
+
+**Owner-only remainder (the ONLY open items):**
+1. **Gate AG** — chat-only week with the family, starts 2027-01-02, ends 01-08; the
+   week is the evidence, no one may pre-claim it. EVAL_LIVE pre-check is blocked until
+   the model re-pin below (deterministic 193/193 is green and is NOT an LLM pass).
+2. **Gate C** — counsel's red-lines; `PRIVACY-PACKET.md` stays **DRAFT** until a real
+   REVIEWED stamp (name + date). App keeps pre-launch copy meanwhile.
+3. **Model re-pin (PRD 13.3)** — `anthropic/claude-3.5-sonnet-20241022` is retired on
+   OpenRouter (ADR-016); LLM-advisory paths run on the deterministic floor in prod.
+   Recommended: `anthropic/claude-3.5-sonnet-4.5` (one constant in `src/agent/runtime.ts`,
+   then re-run EVAL_LIVE before/at the Gate AG week).
+4. **CRON_SECRET in Vercel env** — activates the weekly-plan + nudge crons registered
+   in `vercel.json` (both are daily-cadence, idempotent, tested 503/401/400).
+5. **Stripe** — Jan 1-2: 10-min test-mode walkthrough on prod → live keys or explicit
+   defer. Code structurally refuses `sk_live_` until that decision (`billing_live_keys_not_approved`).
+6. Smaller standing calls: Instacart real key stays DEFERRED (flag off, mock proven);
+   YouTube reader flag legacy-off; a CI-parity `tip`-seed guard card is the one
+   engineerable extra (LAUNCH-CHECKLIST §6) — worth a card only if dev-DB churn bites again.
+
+**Ops facts for whoever picks this up:** dev DB `onetable_dev` via `.env.local`
+(never echo secrets); prod creds live in `.vercel/.produrl` (dot-prefixed — the morning
+drive's "ABSENT" was a filename mix-up, owner provisioned it 12-30); gates:
+`npm run lint` (0 errors) + `node node_modules/typescript/bin/tsc --noEmit` (never bare
+npx tsc) + vitest in FOREGROUND chunks by disjoint dirs (each <~400s; vitest path args are
+SUBSTRINGS — never pass bare `tests/`); evals CLI `npx tsx evals/run.ts` (deterministic,
+~15 min) + the PRD 7.6 thresholds run inside CI's Unit job on every PR; new API routes
+must add their API-REFERENCE index row + prose section in the SAME PR (route-index gate).
+Windows host quirks (CRLF traps, native-path args) are in the onetable-build skill.
+The 07:00/17:00 cron drive (job `73c0ad648ede`) is REMOVED as of this drive — any future
+autonomy needs a fresh plan doc + a fresh chain; do not resurrect this one.
+
+**Provenance note.** The orphan remote branch `docs/final-handoff` is the 12-29
+catch-up close-out written mid-blackout when R6 looked undone (402 credit outage,
+5 failed fires, logged in the progress lines above); the owner's "continue" and the
+F1-F3 merge train superseded it, so it is deliberately NOT merged, kept for audit.

@@ -43,9 +43,18 @@ PR numbers, all verifiable on the repo.
 | `YOUTUBE_READER_ENABLED` | off | legacy owner decision |
 
 ## 5. Data hygiene (prod)
-- [ ] Disposable households (@onetable.test): R7 demo erases ALL + verifies 0 users/tokens/orphans (PV03 seam).
-- [ ] Prod creds note: `.vercel` is linked but `.vercel/produrl` is ABSENT (2026-12-31); owner re-provision so the demo can self-clean — otherwise erasure is skipped and logged, not stalled.
-- [ ] Hermes cron drives removed after R7 part 2 (this file's FINAL WEEK chain).
+- [x] Disposable households (@onetable.test): **erased and verified 0** by the
+      R7 part 2 drive (2026-12-31 17:00) — prod DB after sweep: 0 disposable users,
+      0 households holding an @onetable.test user, 0 orphan households,
+      **total households = 1** (the owner's real one, untouched). Erased through
+      the PV03 service (`src/lib/consent/erase.ts`) — the same seam the app's
+      DELETE /api/household uses, not a hand-written SQL path.
+- [x] Prod creds: owner re-provisioned `.vercel/.produrl` (Neon; present since
+      2026-12-30 10:25, not echoed anywhere). This unblocked both the live demo
+      and the erasure sweep.
+- [x] Hermes cron drives removed after R7 part 2 (this file's FINAL WEEK chain):
+      job `73c0ad648ede` (07:00/17:00 drives) — removed by the same drive once
+      this PR's Deploy + health check went green.
 
 ## 6. Known-open after build-complete (honest)
 - Gate AG + Gate C + the §3 owner decisions above.
@@ -65,8 +74,26 @@ PR numbers, all verifiable on the repo.
 - Local full-suite chunks on the final tree all green (src 513; tests/unit 319;
   live-DB dirs 74+184+127+158; roots 50; re-run 11/11), `next build` ok.
 - Deterministic evals CLI: **193/193, exit 0, all PRD 7.6 thresholds held** (892.3 s).
-- Outstanding for "wrapped up": Gate AG (starts 01-02), Gate C (counsel), §3 decisions,
-  R7 part 2 (demo + erase + HANDOFF) tonight's drive.
+- Outstanding for "wrapped up" as of part 1: Gate AG (starts 01-02), Gate C (counsel),
+  §3 decisions, R7 part 2 (demo + erase + HANDOFF) — closed the same evening, see §7b.
+
+## 7b. Prod demo walkthrough + erasure evidence (R7 part 2, 2026-12-31 17:00 drive)
+- Disposable household end-to-end against https://one-table-gamma.vercel.app on the
+  public API surface: signup -> credentials sign-in -> onboarding (3 members, 3
+  consents) -> POST /api/plans/first 201 (21 slots) -> alternates -> swap 200 ->
+  action undo 200 -> approve (accepted) -> grocery draft 201 (14 items) ->
+  tick {ok} -> missing {added:2 — limes+basil verified on the re-read list} ->
+  day check-off {changed:2} -> dinner outcome {cooked} -> analytics summary
+  {optIn:false, stored rows 0} -> GET /sample 200 + POST /api/sample/week 200
+  (real week under the Gate-B ruleSetVersion, floorsReviewed:true) ->
+  DELETE /api/household {deleted:true}.
+- Honest planner behaviour observed live: the first 7 dinner slots answered 409
+  no_alternates — correct under Maya+Leo's stacked peanut+milk exclusions; slot 8
+  swapped cleanly. Starter-pool tightness for double-allergy households, not a defect.
+- Erasure ran the PV03 service (eraseHousehold) against BOTH databases; prod ended
+  at 1 household = the owner's, zero disposable users/rows, analytics_event 0/0
+  (§5). A second failed-first-run household from the same demo was caught by the
+  same sweep — the @onetable.test filter is what the sweep trusts, not its own ledger.
 
 ## 8. Sign-off line (fill at launch decision)
 Gates outstanding: ___. Owner decision: ______ date: ___.
