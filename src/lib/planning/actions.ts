@@ -17,10 +17,11 @@
  *   revert without replaying the world.
  */
 import { createHash } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { agentAction, agentRun, groceryItem, groceryList, plan as planTable, planRuleCheck, planSlot, recipe, recipeNutrients, slotMember } from "../../../db/schema";
 import type { slotOutcome } from "../../../db/schema";
 import type { Db } from "../db";
+import { trackEventSafe } from "../analytics/track";
 import { SeededRandom, type Recipe, type SlotKind } from "../planner";
 import { bandsFromSet, loadRuleSet, ruleSetSummary, timeCapsFromSet } from "../rules";
 import { loadPlanningContext, type PlanningContext } from "./firstPlan";
@@ -307,7 +308,7 @@ export async function approvePlan(db: Db, householdId: string, planId: string): 
     .where(and(eq(planTable.id, planId), eq(planTable.householdId, householdId)));
   if (!p) throw new PlanActionError("not_found", "no such plan for this household");
   if (p.status === "accepted") return { actionId: "", status: p.status }; // idempotent press
-  return db.transaction(async (tx) => {
+  const { actionId, ownSourceShare } = await db.transaction(async (tx) => {
     await tx.update(planTable).set({ status: "accepted" }).where(eq(planTable.id, planId));
     const actionId = await logAction(tx, {
       householdId,
@@ -318,8 +319,24 @@ export async function approvePlan(db: Db, householdId: string, planId: string): 
     });
     const ruleSet = loadRuleSet();
     await tx.insert(planRuleCheck).values({ planId, ruleSetVersion: ruleSet.version, detailsJson: { ...ruleSetSummary(ruleSet), trigger: "approve" } });
-    return { actionId, status: "accepted" };
+    // §15 "Share of plan from own sources": share of the accepted week's slots
+    // whose recipe belongs to THIS household (imported/created) vs the shared
+    // starter library (household_id NULL). ids + one ratio — no titles (NF-P2).
+    const [share] = await tx
+      .select({
+        total: sql<number>`count(*)::int`,
+        own: sql<number>`count(*) filter (where ${recipe.householdId} = ${householdId})::int`,
+      })
+      .from(planSlot)
+      .innerJoin(recipe, eq(planSlot.sharedRecipeId, recipe.id))
+      .where(eq(planSlot.planId, planId));
+    const total = Number(share?.total ?? 0);
+    const own = Number(share?.own ?? 0);
+    return { actionId, ownSourceShare: total > 0 ? own / total : 0 };
   });
+  // AFTER commit: a rolled-back approval must not tick the metric.
+  await trackEventSafe(db, householdId, "plan_accepted", { own_source_share: ownSourceShare });
+  return { actionId, status: "accepted" };
 }
 
 /** Restore the pre-action state. AG05: reversible A-level writes, 7-day window. */

@@ -19,6 +19,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { groceryList, plan as planTable } from "../../../db/schema";
 import type { Db } from "../db";
+import { trackEventSafe } from "../analytics/track";
 import { GroceryError } from "./service";
 
 /** Feature flag: unset/anything-but-1 = OFF. The real API key is deferred to
@@ -97,5 +98,8 @@ export async function recordInstacartHandoff(
     .update(groceryList)
     .set({ instacartUrl: url, instacartSentAt: new Date(), instacartVersion: latest.version })
     .where(eq(groceryList.id, latest.listId));
+  // WP-7.4 (§15 "Lists sent to Instacart"): counted at the real handoff write,
+  // so a refused version-mismatch handoff above never ticks.
+  await trackEventSafe(db, householdId, "instacart_link_created");
   return { listId: latest.listId, version: latest.version, url, mock: true };
 }

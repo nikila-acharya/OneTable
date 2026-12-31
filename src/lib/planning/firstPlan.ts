@@ -20,6 +20,7 @@
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { member, plan as planTable, planRuleCheck, planSlot, slotMember } from "../../../db/schema";
+import { trackEventSafe } from "../analytics/track";
 
 type MemberRow = typeof member.$inferSelect;
 import { readHealth } from "../health/service";
@@ -248,7 +249,7 @@ export async function generateWeekPlan(
   // whether that floor is still an unreviewed placeholder (Gate B pending).
   const draftedOpts = agent.getPlanOptions();
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx
       .insert(planTable)
       .values({
@@ -311,4 +312,10 @@ export async function generateWeekPlan(
       })),
     } satisfies FirstPlanResult;
   });
+  // WP-7.4 (§15 "Weekly plans accepted" denominator): counted AFTER commit;
+  // this is the single plan-insert funnel (onboarding, /plan first-week and
+  // the weekly cycle all arrive here), and the row it describes carries
+  // created_by='agent' — the value mirrored into the event.
+  await trackEventSafe(db, householdId, "plan_generated", { created_by: "agent" });
+  return result;
 }

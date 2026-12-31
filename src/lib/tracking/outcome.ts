@@ -17,6 +17,7 @@
  */
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
+import { trackEventSafe } from "../analytics/track";
 import { agentAction, agentRun, approval, household, plan as planTable, planRuleCheck, planSlot, recipe } from "../../../db/schema";
 import type { Db } from "../db";
 import { canonicalProposalHash } from "../agents/persistence";
@@ -120,6 +121,9 @@ export async function setSlotOutcome(
     }
     return id;
   });
+  // WP-7.4 (§15 "Planned dinners cooked"): one event per recorded mark,
+  // AFTER the commit — an idempotent press above returned before this line.
+  await trackEventSafe(db, householdId, "slot_outcome", { meal_type: slot.mealType, outcome: mark });
   return { actionId, outcome: mark, reflowApprovalId: reflow ? reflow.approvalId : null };
 }
 
@@ -154,6 +158,9 @@ export async function checkoffDay(
       undo: { kind: "slot_outcomes", previous: targets.map((s) => ({ slotId: s.id, previousOutcome: s.outcome })) },
     });
   });
+  // Bulk marks are one action but real marks: one event per slot keeps the
+  // §15 dinner/meal counters exact (the undo restores all slots together).
+  for (const s of targets) await trackEventSafe(db, householdId, "slot_outcome", { meal_type: s.mealType, outcome: "cooked" });
   return { actionId, changed: targets.length };
 }
 

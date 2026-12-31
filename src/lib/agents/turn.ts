@@ -19,6 +19,7 @@ import { SafetyGuardian } from "@/agent/safety-guardian";
 import { Coordinator } from "@/agent/coordinator";
 import type { GuardianDecisionRecord } from "@/agent/safety-rules";
 import type { RichCard } from "@/agent/coordinator";
+import { trackEventSafe } from "../analytics/track";
 
 // Mirrors CoordinatorResponse's inline shapes (the eval harness asserts on them).
 type DelegationSummary = NonNullable<import("@/agent/coordinator").CoordinatorResponse["delegationsSummary"]>;
@@ -76,6 +77,11 @@ export async function runChatTurn(
 ): Promise<ChatTurnResult> {
   const { householdId, userId } = ctx;
   const message = rawMessage.trim();
+
+  // WP-7.4 (§15): a user turn counts even when paused/over budget — the app
+  // still ANSWERED (deterministically), and that engagement is the point of
+  // the chat-turn context row. One opt-in read; zero writes when opted out.
+  await trackEventSafe(db, householdId, "chat_turn");
 
   // AG06 (slice C2): the pause switch turns off ALL agent runs, chat
   // included. The reply is deterministic (no run, no LLM, no tool) and

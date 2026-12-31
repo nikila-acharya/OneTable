@@ -58,6 +58,8 @@ routes whose contract is defined by their handler and tests.
 | `/api/actions/[id]/undo` | POST | yes |
 | `/api/agents/chat` | GET, POST | yes |
 | `/api/agents/settings` | GET, PATCH | yes |
+| `/api/analytics/event` | POST | yes |
+| `/api/analytics/summary` | GET | yes |
 | `/api/approvals` | GET | yes |
 | `/api/approvals/[id]` | POST | yes |
 | `/api/auth/[...nextauth]` | (Auth.js catch-all) | no - owned by Auth.js |
@@ -70,6 +72,7 @@ routes whose contract is defined by their handler and tests.
 | `/api/health` | GET | yes |
 | `/api/household` | GET, DELETE | yes |
 | `/api/household/activity` | GET, POST | yes |
+| `/api/household/analytics` | GET, PATCH | yes |
 | `/api/insights` | GET | yes |
 | `/api/memory` | GET | yes |
 | `/api/memory/[id]` | PATCH, DELETE | yes |
@@ -858,6 +861,55 @@ reporting path, and they are encrypted at rest anyway (NF-P1). `birthYm` is a
 year-month, never an exact date of birth (PR01).
 
 ---
+
+## POST /api/analytics/event
+
+**WP-7.4 (M7, R6 slice F3) — the dwell-time beacon of the opt-in analytics
+(NF-P2: self-hosted, event-level only, health-free).**
+
+Session-authenticated. Body: `{ event, props }` where `event` is one of
+`plan_screen_time` / `list_screen_time` with `{seconds}` (clamped to ≤14400
+server-side). This route accepts ONLY those two: every other §15 event is
+written by server code at the real product seam, so nothing a browser posts
+can forge a signup, a plan or an approval. An opted-out household gets
+200 `{tracked:false, reason:"opted_out"}` and no row (no retry pressure on
+the keepalive beacon).
+
+Statuses: 200 `{tracked, reason}` · 400 `invalid_json` / `event_not_allowed`
+· 401 `unauthenticated`.
+
+## GET /api/analytics/summary
+
+**The Section 15 metrics + agent cost dashboard for the SIGNED-IN household.**
+
+200 `{ optIn, rows, windowWeeks, householdMetrics[], productMetrics[],
+agents[], cost:{totalTokens,usdEstimate,basis}, budget:{tier,cap,used,
+exceeded} }`. The `agents`/`cost`/`budget` roll-up is always present — it is
+the household's OWN `agent_run` usage (product data, not the analytics
+ledger), and `usdEstimate` is explicitly an estimate (price basis named in
+`basis`; null when no price entry — tokens are never converted to a made-up
+number). `householdMetrics`/`productMetrics` are display-ready
+`{key,label,value,target}` rows built from the event ledger; while the
+household is opted out they are empty and `optIn:false` says so. The
+product-wide rows count opted-in households ONLY. No route reads another
+household's numbers.
+
+Statuses: 200 · 401 `unauthenticated`.
+
+## GET, PATCH /api/household/analytics
+
+**The opt-in latch itself — a user-UI write (pantry-tick class: no agent, no
+approval card; the human owns their privacy switch).**
+
+`GET` → 200 `{optIn, rows}` (stored events today). `PATCH` body
+`{optIn: true|false}` → ON starts recording from that moment (history is not
+invented) and returns `{optIn:true, rows}`; OFF flips the latch and DELETES
+every stored event in the same request, returning the real count:
+`{optIn:false, deleted:N}`. Turning the switch off erasing the data is the
+implementation of "opt-in", not a promise in copy — tests pin it.
+
+Statuses: 200 · 400 `invalid_json` / `optIn_required_boolean` · 401
+`unauthenticated`.
 
 ## Frontend hooks
 
